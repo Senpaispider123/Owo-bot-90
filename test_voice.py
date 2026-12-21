@@ -204,3 +204,31 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('1214935',track.data.credit)
             self.assertEqual(await v.prepare(track,70),'audio')
             start.assert_called_once_with(track.data,70)
+
+    async def test_watch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bot = commands.Bot(command_prefix='owo ',intents=discord.Intents.default())
+            handle = v.install(bot,community.Store(folder+'/db'))
+            guild=Obj(id=1,me=Obj())
+            user=Obj(bot=False,voice=None)
+            send=AsyncMock()
+            msg=Obj(author=user,guild=guild,channel=Obj(send=send),webhook_id=None,
+                    content='OwO Watch Dollar by G Khan',attachments=[])
+            await handle(msg)
+            self.assertIn('Join a regular',send.await_args.args[0])
+            vc=MagicMock(spec=discord.VoiceChannel)
+            vc.permissions_for.return_value=discord.Permissions.all()
+            user.voice=Obj(channel=vc)
+            vc.create_invite=AsyncMock(return_value=Obj(url='https://discord.gg/example'))
+            await handle(msg)
+            self.assertIn('jdCoUCk6Et0',send.await_args.args[0])
+            self.assertEqual(send.await_args.kwargs['view'].children[0].url,'https://discord.gg/example')
+            args=vc.create_invite.await_args.kwargs
+            self.assertEqual((args['target_application_id'],args['max_age'],args['max_uses']),(880218394199220334,300,1))
+            msg.content='owo watch Piano'
+            vc.permissions_for.return_value=discord.Permissions.none()
+            with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':''}):
+                await handle(msg)
+            self.assertIn('Piano',send.await_args.args[0])
+            self.assertIsNone(send.await_args.kwargs['view'])
+            vc.create_invite.assert_awaited_once()
