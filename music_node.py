@@ -98,7 +98,7 @@ def run():
             except Exception:
                 time.sleep(1)
         if ready and attempt==0:
-            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-source-tested'
+            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-source-tested-430'
             if not marker.exists():
                 try:
                     for query in ('Dollar by G Khan','lofi'):
