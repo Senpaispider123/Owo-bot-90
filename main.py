@@ -12,8 +12,10 @@ class Trail(commands.Bot):
 bot=Trail(command_prefix='owo ', intents=intents, help_command=None,
           allowed_mentions=discord.AllowedMentions.none())
 
+DATABASE = os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".", "trail.db")
+
 async def answer(guild,user,line):
-    text=await asyncio.to_thread(run,guild.id,user.id,line)
+    text=await asyncio.to_thread(run,guild.id,user.id,line,DATABASE)
     return discord.Embed(title='🌿 OwO', description=text, color=0x207F66).set_footer(text=user.display_name)
 
 @bot.tree.command(name='owo',description='Enter a command such as hunt, daily, team fox or help')
