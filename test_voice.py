@@ -116,6 +116,13 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                     await handle(msg)
                     lookup.assert_awaited_once_with('Summer Day')
                     self.assertIn('watch?v=abcdefghijk',channel.send.await_args.args[0])
+            channel.send.reset_mock()
+            broken=v.Track('Dollar','node','encoded',channel)
+            with unittest.mock.patch.object(v,'search_song',return_value=broken), unittest.mock.patch.object(v.music_node,'Frames',side_effect=ValueError()), unittest.mock.patch.object(v,'time',Obj(monotonic=lambda:10)):
+                await handle(msg)
+                channel.send.assert_awaited_once()
+                self.assertIn('none of the matching',channel.send.await_args.args[0])
+                guild.voice_client.play.assert_not_called()
             song=v.Track('Summer Day','audius','ABC',channel)
             with unittest.mock.patch.object(v,'search_song',return_value=song), unittest.mock.patch.object(v,'start_stream') as stream:
                 await handle(msg)

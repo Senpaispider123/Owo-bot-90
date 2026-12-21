@@ -30,6 +30,7 @@ def search(query, video=None, source='ytsearch'):
     with request('loadtracks?'+urlencode({'identifier':identifier})) as response:
         obj=json.loads(response.read(2000000))
     rows = [obj['data']] if obj['loadType']=='track' else obj['data'] if obj['loadType']=='search' else []
+    matches=[]
     for row in rows:
         info = row['info']
         if info['isStream'] or not 0<info['length']<=600000:
@@ -38,8 +39,12 @@ def search(query, video=None, source='ytsearch'):
             continue
         if not video and not catalogs.matches(term,info['title']+' '+info['author']):
             continue
-        return [(info['title'][:90]+' · '+info['sourceName'],row['encoded'])]
-    return []
+        if any(encoded==row['encoded'] for _,encoded in matches):
+            continue
+        matches.append((info['title'][:90]+' · '+info['sourceName'],row['encoded']))
+        if len(matches)==2:
+            break
+    return matches
 
 
 class Frames(discord.AudioSource):

@@ -42,7 +42,7 @@ GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "`owo play YouTube-link` · Try the video, then SoundCloud.\n"
+         "`owo play YouTube-link` · Try the video, then other sources.\n"
          "Sources · Lavalink, Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
@@ -172,7 +172,7 @@ def node_tracks(query, channel, video=None, source='ytsearch'):
             for label,encoded in music_node.search(query,video,source)]
 
 
-def search_song(query, channel):
+def search_song(query, channel, *, exclude_youtube=False):
     video = youtube_id(query)
     if video:
         direct = next(iter(node_tracks(query,channel,video)),None)
@@ -196,6 +196,8 @@ def search_song(query, channel):
     if music_node.ready:
         providers = {'soundcloud':lambda:node_tracks(original,channel,source='scsearch'),
                      'youtube':lambda:node_tracks(original,channel),**providers}
+    if exclude_youtube:
+        providers.pop("youtube",None)
     jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}
     if not jobs:
         return None
@@ -208,6 +210,7 @@ def search_song(query, channel):
     for future in pending:
         future.cancel()
     options = []
+    secondary = []
     successes = 0
     for key,job in jobs.items():
         if job not in done:
@@ -216,7 +219,8 @@ def search_song(query, channel):
             items = job.result()
             if key=='audius':
                 items = [items] if items else []
-            options.extend(items[:2])
+            options.extend(items[:1])
+            secondary.extend(items[1:2])
             successes += 1
         except Exception as exc:
             print('Catalog unavailable',key,type(exc).__name__,flush=True)
@@ -229,7 +233,7 @@ def search_song(query, channel):
     first = options[0]
     other = [t for t in options[1:] if t.fmt!=first.fmt or t.fmt=='node' or
              (t.fmt=='catalog' and t.data.provider!=first.data.provider)]
-    first.alternatives = (other+[t for t in options[1:] if t not in other])[:3]
+    first.alternatives = (other+[t for t in options[1:] if t not in other]+secondary)[:5]
     return first
 
 
@@ -332,7 +336,9 @@ async def prepare(track, volume):
             except (OSError, HTTPException, ValueError):
                 if not track.alternatives and track.fallback_title:
                     title,track.fallback_title=track.fallback_title,''
-                    track.alternatives=await asyncio.to_thread(node_tracks,title,track.channel,None,'scsearch')
+                    fallback=await asyncio.to_thread(search_song,title,track.channel,exclude_youtube=True)
+                    if fallback:
+                        track.alternatives=[fallback,*fallback.alternatives]
                 if not track.alternatives:
                     raise
                 backup = track.alternatives.pop(0)
@@ -416,7 +422,7 @@ async def playback_report(vc, audio, track):
             pass
 
 
-async def advance(guild, room):
+async def advance(guild, room, requested=None):
     # Caller holds the room lock. Ignore stale callbacks after stop or leave.
     vc = guild.voice_client
     loop = asyncio.get_running_loop()
@@ -426,6 +432,8 @@ async def advance(guild, room):
         try:
             if not await ready_for_audio(vc):
                 print("Voice setup pending",flush=True)
+                if item is requested:
+                    return "Voice setup is still pending. Use `owo leave` then `owo soundcheck`."
                 if item.channel:
                     await item.channel.send("Voice setup is still pending. Use `owo leave` then `owo soundcheck`.")
                 return
@@ -453,6 +461,12 @@ async def advance(guild, room):
             room.current = None
             if audio:
                 audio.cleanup()
+            if item is requested:
+                print("Voice start failed",item.fmt,type(exc).__name__,flush=True)
+                room.idle=time.monotonic()
+                if item.fmt in ('node','catalog','audius'):
+                    return "I found the song, but none of the matching recordings could play in voice."
+                return "Playback couldn’t start."
             await failed(item,exc)
     room.idle = time.monotonic()
 
@@ -694,7 +708,9 @@ def install(bot, store):
             room.pending.append(track)
             if room.current:
                 return f"Queued **{track.label}** · #{len(room.pending)}"
-            audible = await advance(guild,room)
+            audible = await advance(guild,room,requested=track)
+            if isinstance(audible,str):
+                return audible
             if not room.current:
                 return "Playback couldn’t start."
             if not audible:
