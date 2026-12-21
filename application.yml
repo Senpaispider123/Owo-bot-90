@@ -1,0 +1,30 @@
+server:
+  address: 127.0.0.1
+  port: 2333
+  tomcat:
+    connection-timeout: 15s
+spring:
+  mvc:
+    async:
+      request-timeout: 1200000
+lavalink:
+  server:
+    password: ${MUSIC_PASSWORD}
+    sources:
+      youtube: false
+      soundcloud: true
+      bandcamp: true
+      twitch: false
+      vimeo: false
+      nico: false
+      http: false
+      local: false
+plugins:
+  youtube:
+    enabled: true
+    allowSearch: true
+    allowDirectVideoIds: true
+logging:
+  level:
+    root: WARN
+    lavalink.server.Launcher: INFO

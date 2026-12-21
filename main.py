@@ -302,6 +302,8 @@ async def on_ready():
 
 if __name__=='__main__':
     if not os.getenv('DISCORD_TOKEN'): raise SystemExit('Add DISCORD_TOKEN in Secrets first.')
+    import music_node
+    music_node.start()
     settings = community.Store(os.path.join(os.path.dirname(DATABASE), "community.db"))
     voice_handler = voice_tools.install(bot, settings)
     community_handler = community.install(

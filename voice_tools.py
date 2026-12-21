@@ -1,6 +1,7 @@
 """One playback queue per Discord server. No incoming voice is recorded."""
 import asyncio
 import catalogs
+import music_node
 from concurrent.futures import ThreadPoolExecutor, wait
 import json
 from importlib.metadata import version
@@ -41,8 +42,8 @@ GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "`owo play YouTube-link` · Search voice catalogs by video title.\n"
-         "Sources · Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
+         "`owo play YouTube-link` · Try the video, then search by title.\n"
+         "Sources · Lavalink, Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
 def tone(name):
@@ -164,7 +165,16 @@ def catalog_track(recording, channel):
     return Track(label,'catalog',recording,channel)
 
 
+def node_tracks(query, channel, video=None, source='ytsearch'):
+    return [Track(discord.utils.escape_markdown(discord.utils.escape_mentions(label)),
+                  'node',encoded,channel)
+            for label,encoded in music_node.search(query,video,source)]
+
+
 def search_song(query, channel):
+    video = youtube_id(query)
+    if video:
+        return next(iter(node_tracks(query,channel,video)),None)
     source, sep, rest = query.partition(':')
     source = source.strip().lower()
     if sep and source in ('audius','wiki','archive','jamendo'):
@@ -179,6 +189,9 @@ def search_song(query, channel):
                  'jamendo':lambda:[catalog_track(r,channel) for r in catalogs.jamendo(query)],
                  'wiki':lambda:[catalog_track(r,channel) for r in catalogs.commons(query)],
                  'archive':lambda:[catalog_track(r,channel) for r in catalogs.archive(query)]}
+    if music_node.ready:
+        providers = {'youtube':lambda:node_tracks(original,channel),
+                     'soundcloud':lambda:node_tracks(original,channel,source='scsearch'),**providers}
     jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}
     # Don't hold up two available sources for a slow third service.
     done, pending = wait(jobs.values(),timeout=16 if source!='auto' else 5)
@@ -303,9 +316,12 @@ def start_stream(track_id,volume):
 
 
 async def prepare(track, volume):
-    if track.fmt in ("audius","catalog"):
+    if track.fmt in ("audius","catalog","node"):
         while True:
             try:
+                if track.fmt=='node':
+                    pcm=await asyncio.to_thread(music_node.Frames,track.data)
+                    return discord.PCMVolumeTransformer(pcm,volume=volume/100)
                 return await asyncio.to_thread(start_stream,track.data,volume)
             except (OSError, HTTPException, ValueError):
                 if not track.alternatives:
@@ -769,7 +785,8 @@ def install(bot, store):
             elif not isinstance(getattr(message.author.voice,'channel',None), discord.VoiceChannel):
                 error = "Join a regular voice channel first."
             else:
-                title = await video_title(video)
+                title = ('https://www.youtube.com/watch?v='+video if music_node.ready
+                         else await video_title(video))
                 if not title:
                     error = "I couldn't read the video title. Try `owo play Song by Artist`."
             if error:
@@ -782,7 +799,12 @@ def install(bot, store):
         view = None
         if isinstance(text, tuple) and text[0]=='youtube':
             if video:
-                text = "No voice catalog match for **"+discord.utils.escape_markdown(title)+"**. Open outside voice: https://www.youtube.com/watch?v="+video
+                if music_node.ready:
+                    fallback = await video_title(video)
+                    if fallback:
+                        text = await song_command(message,'play',fallback,None)
+                if isinstance(text,tuple):
+                    text = "No voice catalog match. Open outside voice: https://www.youtube.com/watch?v="+video
             else:
                 text, view = await youtube_reply(message.guild.id,text[1],action=='play')
         await message.channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
