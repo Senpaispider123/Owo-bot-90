@@ -1,5 +1,8 @@
 """One playback queue per Discord server. No incoming voice is recorded."""
 import asyncio
+import json
+from http.client import HTTPException
+from urllib.request import Request, urlopen
 import os
 from urllib.parse import urlencode
 import aiohttp
@@ -29,12 +32,12 @@ SOUNDS = {
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
 COMMANDS = set("join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
 GUIDE = ("🎵 **Voice controls** · Join a voice channel first.\n"
-         "`owo play` + audio attachment · `owo queue` · `owo skip`\n"
+         "`owo play Song Name` · Audius · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "`owo save Song Name` + file · `owo play Song Name` · `owo youtube Song Name`")
+         "Add the artist for better matches. `owo youtube Song Name` opens YouTube separately.")
 
 
 def tone(name):
@@ -99,7 +102,99 @@ class Room:
     last_request: float = -100
 
 
+API = "https://api.audius.co/v1/"
+AGENT = "OwO-Discord-Music/1.0 (https://github.com/Senpaispider123/Owo-bot-90)"
+
+
+def choose_song(items, query, channel):
+    choices = []
+    for row in items:
+        if (not re.fullmatch('[A-Za-z0-9_-]{1,48}',str(row.get('id') or ''))
+                or not row.get('is_streamable') or row.get('is_stream_gated')
+                or row.get('is_unlisted') or row.get('is_available') is False
+                or row.get('stream_conditions') or (row.get('access') or {}).get('stream') is False
+                or not 0 < (row.get('duration') or 0) <= 600):
+            continue
+        title = row.get('title') or 'Untitled'
+        artist = (row.get('user') or {}).get('name') or 'Unknown artist'
+        label = ' '.join(f'{title[:54]} — {artist[:32]} · Audius'.split())
+        label = discord.utils.escape_markdown(discord.utils.escape_mentions(label))
+        item = Track(label,'audius',row['id'],channel)
+        if title_key(title) == title_key(query):
+            return item
+        choices.append(item)
+    return choices[0] if choices else None
+
+
+def search_song(query, channel):
+    params = urlencode({'query':query,'limit':5})
+    request = Request(API+'tracks/search?'+params, headers={'User-Agent':AGENT})
+    with urlopen(request,timeout=15) as response:
+        return choose_song(json.loads(response.read(2000000))['data'],query,channel)
+
+
+class Stream:
+    # The FFmpeg feeder thread pulls small chunks as playback advances.
+    def __init__(self, track_id):
+        if not re.fullmatch('[A-Za-z0-9_-]{1,48}',track_id):
+            raise ValueError('Invalid catalog ID')
+        request = Request(API+'tracks/'+track_id+'/stream',
+                          headers={'User-Agent':AGENT,'Range':'bytes=0-'})
+        self.response = urlopen(request,timeout=20)
+        self.stopped = False
+        if self.response.headers.get_content_type() not in ('audio/mpeg','audio/mp3','application/octet-stream'):
+            self.response.close()
+            raise ValueError('Stream unavailable')
+
+    def read(self, size):
+        try:
+            data = b'' if self.stopped else self.response.read(min(size,32768))
+        except (OSError,HTTPException,ValueError):
+            data = b''
+        if not data:
+            self.response.close()
+        return data
+
+
+class LiveAudio(AudioPipe):
+    def __init__(self, stream):
+        self.stream = stream
+        self.first_frame = None
+        super().__init__(stream,pipe=True,
+            before_options="-nostdin -protocol_whitelist pipe,fd -f mp3 -threads 1",
+            options="-loglevel error -vn -sn -dn -t 600")
+
+    def read(self):
+        if self.first_frame:
+            data,self.first_frame = self.first_frame,None
+            return data
+        return super().read()
+
+    def cleanup(self):
+        self.stream.stopped = True
+        super().cleanup()
+
+
+def start_stream(track_id,volume):
+    stream = Stream(track_id)
+    try:
+        audio = LiveAudio(stream)
+    except Exception:
+        stream.response.close()
+        raise
+    try:
+        audio.first_frame = audio.read()
+        if not audio.first_frame:
+            raise ValueError("No playable audio")
+        return discord.PCMVolumeTransformer(audio,volume=volume/100)
+    except Exception:
+        audio.cleanup()
+        raise
+
+
 async def prepare(track, volume):
+    if track.fmt == "audius":
+        return await asyncio.to_thread(start_stream,track.data,volume)
     if track.fmt == 'speech':
         data = await asyncio.to_thread(speech, track.data)
         fmt = 'wav'
@@ -141,7 +236,7 @@ async def failed(track, error):
     print("Voice playback error",type(error).__name__,flush=True)
     if track.channel:
         try:
-            await track.channel.send("I couldn't play that audio. Check the file format or try a shorter clip.")
+            await track.channel.send("That audio stream was unavailable. Try another track or version.")
         except discord.HTTPException:
             pass
 
@@ -159,7 +254,9 @@ async def complete(guild, room, track, error):
 def make_track(action, arg, attachment, channel):
     if action == 'play':
         if not attachment:
-            raise ValueError("Attach an MP3, WAV, OGG, Opus or FLAC file to `owo play`.")
+            if not arg.strip():
+                raise ValueError("Try `owo play lofi` or type a song name and artist.")
+            return Track(arg,'search',arg,channel)
         fmt = FORMATS.get(attachment.filename.rsplit('.',1)[-1].lower())
         if not fmt or not 0 < attachment.size <= 12*1024*1024:
             raise ValueError("Use MP3, WAV, OGG, Opus or FLAC up to 12 MiB.")
@@ -254,6 +351,19 @@ def install(bot, store):
                     return "I need View Channel, Connect and Speak in that voice channel."
                 if not target.permissions_for(user).speak or user.voice.mute:
                     return "You need permission to speak in this channel."
+            if track and track.fmt == 'search':
+                if len(room.pending)>=10:
+                    return "The queue is full."
+                if time.monotonic()-room.last_request<2:
+                    return "Wait two seconds before another search."
+                try:
+                    track = await asyncio.to_thread(search_song,arg,channel)
+                except (OSError,HTTPException,ValueError,KeyError,TypeError):
+                    return "Audius couldn't complete the search. Try again shortly."
+                if not track:
+                    return "No streamable Audius match under 10 minutes. Try the title and artist."
+                if not user.voice or user.voice.channel != target:
+                    return "Join the same voice channel to start playback."
             if not vc:
                 if not track and action!='join':
                     return "I'm not in voice. Use `owo join` or `owo play`."
@@ -342,25 +452,28 @@ def install(bot, store):
         entry = store.get(gid,key) if action=='play' else None
         if entry:
             if not channel.permissions_for(message.author).read_message_history:
-                return "You need Read Message History to play a saved track."
+                return await request(message.author,channel,action,title)
             try:
                 original = await channel.fetch_message(entry[0])
                 saved = next((a for a in original.attachments if a.id==entry[1]),None)
             except discord.NotFound:
                 saved = None
             except discord.HTTPException:
-                return "I couldn't read that track. Check my Read Message History permission."
+                return await request(message.author,channel,action,title)
             if saved:
                 return await request(message.author,channel,'play',title,saved)
             if store.get(gid,key)==entry:
                 store.put(gid,key,None)
+        if action=='play':
+            async with channel.typing():
+                return await request(message.author,channel,'play',title)
         url = youtube_search(title)
         if os.getenv('YOUTUBE_API_KEY') and time.monotonic()-search_times.get(gid,-30)>=8:
             search_times[gid]=time.monotonic()
             result = await youtube_result(title)
             if result:
                 return f"▶️ Play on YouTube · {result}"
-        return f"🔎 [Search YouTube for this song]({url})\nFor voice playback, attach audio to `owo save Song Name`, then use `owo play Song Name` here."
+        return f"🔎 [Search YouTube for this song]({url})\nFor voice playback, try `owo play Song Name`."
 
     async def prefix(message):
         if not message.guild or message.author.bot or message.webhook_id:

@@ -86,6 +86,32 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             channel.fetch_message.assert_awaited_once_with(8)
             self.assertIn('Join a regular',channel.send.await_args.args[0])
             with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':''}):
-                msg.content='owo play A & B'
+                msg.content='owo youtube A & B'
                 await handle(msg)
                 self.assertIn('search_query=A+%26+B',channel.send.await_args.args[0])
+            channel.typing=lambda: MagicMock()
+            target=MagicMock(spec=discord.VoiceChannel)
+            target.permissions_for.return_value=discord.Permissions.all()
+            user.voice=Obj(channel=target,mute=False)
+            guild.voice_client=MagicMock(channel=target)
+            guild.voice_client.is_connected.return_value=True
+            msg.content='owo play Summer Day'
+            with unittest.mock.patch.object(v,'search_song',return_value=None):
+                await handle(msg)
+                self.assertIn('No streamable',channel.send.await_args.args[0])
+            song=v.Track('Summer Day','audius','ABC',channel)
+            with unittest.mock.patch.object(v,'search_song',return_value=song), unittest.mock.patch.object(v,'start_stream') as stream:
+                await handle(msg)
+                stream.assert_called_once_with('ABC',45)
+                guild.voice_client.play.assert_called_once()
+                self.assertIn('Playing',channel.send.await_args.args[0])
+                with unittest.mock.patch.object(v,'time',Obj(monotonic=lambda:10**12)):
+                    await handle(msg)
+                    self.assertIn('Queued',channel.send.await_args.args[0])
+
+    def test_catalog(self):
+        row=dict(id='123',title='Morning',duration=130,is_streamable=True,user={'name':'Artist'})
+        for changes in [dict(id='../'),dict(is_stream_gated=True),dict(duration=601),dict(access={'stream':False})]:
+            self.assertIsNone(v.choose_song([row|changes],'Morning',None))
+        match=v.choose_song([row|dict(title='Morning remix',id='1'),row],'morning',None)
+        self.assertEqual(match.data,'123')

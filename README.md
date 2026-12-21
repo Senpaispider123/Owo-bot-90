@@ -31,7 +31,7 @@ To disable a channel feature, run its setup without a channel. Omit staff to dis
 
 Join a standard voice channel and try `owo sound chime` or `owo sound win`. Allow View Channel, Connect and Speak for the bot. It connects self-deafened. Give it Send Messages in the text channel for prefix replies. Hosting must support outbound Discord voice UDP. Install FFmpeg, libopus and espeak-ng in the runtime. On Railway with Railpack set RAILPACK_DEPLOY_APT_PACKAGES to `ffmpeg libopus0 espeak-ng`.
 
-- With `owo play`, attach the file to the same message. MP3, WAV, OGG, Opus and FLAC are supported up to 12 MiB and 10 minutes each. Use audio you have permission to share.
+- Type `owo play Song Name` in a voice session. Local file attachments are optional. MP3, WAV, OGG, Opus and FLAC are supported up to 12 MiB and 10 minutes each. Use audio you have permission to share.
 - Use `owo join`, `owo leave`, `owo queue`, `owo skip`, `owo pause`, `owo resume`, `owo volume` (0–100) and `owo stop`. Stop clears all pending tracks. The queue holds up to ten waiting items. Queue and volume reset on restart.
 - `owo sound` includes chime, laser, win, sad, pop and drum. `owo tts` reads up to 180 characters aloud with local speech synthesis. Everyone listening can hear it.
 - `owo voicewelcome on` requires Manage Server. When the bot is already in a channel and idle it greets a new arrival, at most once every 12 seconds. Default off. The bot leaves when alone or idle for five minutes.
@@ -39,6 +39,8 @@ Join a standard voice channel and try `owo sound chime` or `owo sound win`. Allo
 
 ### Playing songs by title
 
-Attach a permitted audio file to `owo save Song Name` and use `owo play Song Name` in the same text channel. Titles ignore case and repeated spaces. The bot remembers the Discord message reference. Keep the original attachment available. Both the listener and bot need Read Message History.
+Join a regular voice channel and type `owo play lofi` or `owo play Song Name Artist`. After checking previously saved titles, the bot sends the song query to Audius and streams a public, playable result up to ten minutes long. Tracks are buffered in memory. No upload, download step or API key is needed. Availability depends on the Audius catalog. The queue is shared by the voice channel.
 
-`owo youtube Song Name` and unmatched play requests offer a YouTube search link. Optionally configure YOUTUBE_API_KEY in the host's secret settings with YouTube Data API v3 enabled for a direct video result. The search phrase is sent to YouTube when this integration is enabled. YouTube playback uses the video player, outside the voice queue.
+Optional local favorites: attach a permitted audio file to `owo save Song Name` and use `owo play Song Name` in the same text channel. Titles ignore case and repeated spaces. The bot remembers the Discord message reference. Keep the original attachment available. Both the listener and bot need Read Message History.
+
+`owo youtube Song Name` offers a YouTube search link. Optionally configure YOUTUBE_API_KEY in the host's secret settings with YouTube Data API v3 enabled for a direct video result. The search phrase is sent to YouTube when this integration is enabled. YouTube playback uses the video player, outside the voice queue.
