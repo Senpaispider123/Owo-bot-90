@@ -53,18 +53,27 @@ def card(user, title, body):
     return {"embed": embed}
 
 
+def is_owner(user):
+    return OWNER_ID > 0 and user.id == OWNER_ID
+
+
 def help_card(user, topic):
     key = ALIASES.get(topic, topic)
     if key in GUIDE:
         args, detail = GUIDE[key]
+        if not is_owner(user):
+            if key == "cash":
+                detail = "Check your own Cowoncy balance."
+            elif key == "give":
+                return card(user, "🔑 Owner only", "Only the bot owner can transfer Cowoncy.")
         example = f"owo {topic} {args}".strip()
         return card(user, f"📖  {topic}", f"{detail}\n\n**Example**  `{example}`")
     intro = "Choose a command below." if not topic else "I don’t recognize that command."
     result = card(user, "Command List", intro + "\nTry `owo help hunt` for details or use `/owo`.")
     for title, commands in GROUPS.items():
-        chips = " ".join(f"`{cmd}`" for cmd in commands.split())
+        chips = " ".join(f"`{cmd}`" for cmd in commands.split() if cmd != "give" or is_owner(user))
         result["embed"].add_field(name=title, value=chips, inline=False)
-    if OWNER_ID and user.id == OWNER_ID:
+    if is_owner(user):
         result["embed"].add_field(name="🔑 Owner", value="`owner add` `owner give` `owner cash` · Try `owo owner`", inline=False)
     return result
 
@@ -75,8 +84,11 @@ async def answer(guild,user,line):
     key = ALIASES.get(head, head)
     command = " ".join(parts)
     name = discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name))
+    # Prefix and slash commands share this check after alias resolution.
+    if not is_owner(user) and (key == "give" or (key == "cash" and len(parts) > 1)):
+        return {"content": "🔒 Only the bot owner can do that. Use `owo cash` for your own balance."}
     if key == "owner":
-        if not OWNER_ID or not await bot.is_owner(user):
+        if not is_owner(user):
             text = "Only the configured bot owner can use this command."
         elif command == "owner status":
             text = f"Connected to {len(bot.guilds)} servers · Prefix commands {'on' if intents.message_content else 'off'}"
