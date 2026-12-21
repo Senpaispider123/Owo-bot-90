@@ -1,4 +1,4 @@
-import math
+import math, re
 import community
 import os, asyncio, discord
 from discord.ext import commands
@@ -33,14 +33,16 @@ DATABASE = os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".", "trail.db
 BLUE = 0x82BDEA
 GROUPS = {
     "🏅 Rankings": "top my leaderboard",
-    "💰 Economy": "cash cowoncy give daily work shop buy",
+    "💰 Economy": "balance cash cowoncy deposit withdraw give daily work shop buy",
     "🌱 Animals": "zoo hunt sell battle inv team inventory",
     "🎭 Social": "pray profile",
     "🔧 Utility": "help ping",
 }
-ALIASES = {"cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
+ALIASES = {"balance":"cash", "bal":"cash", "cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
 GUIDE = {
     "leaderboard": ("", "See the top 10 players by Cowoncy balance in this server."),
+    "deposit": ("100", "Move Cowoncy from holding into your bank."),
+    "withdraw": ("100", "Move banked Cowoncy back to holding for purchases."),
     "cash": ("", "Check your balance or use `owo cash @player` to check another player."),
     "give": ("@player 20", "Send Cowoncy to a player in this server."),
     "daily": ("", "Collect 100 Cowoncy every 24 hours."),
@@ -92,7 +94,22 @@ def help_card(user, topic):
     return result
 
 
-async def answer(guild,user,line):
+def balance_card(member, funds, fallback_id):
+    holding, bank = funds
+    label = member.name if member and hasattr(member, "name") else getattr(member, "display_name", str(fallback_id))
+    embed = discord.Embed(
+        title=f"Balance - {discord.utils.escape_markdown(label)}",
+        color=0x10ABF4,
+        description=(f"**Total Balance:** 💵 `{holding+bank:,}`\n\n"
+                     f"**Holding:** 💰 `{holding:,}`\n"
+                     f"**Bank:** 🏦 `{bank:,}`"))
+    if member and getattr(member, "display_avatar", None):
+        embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text="Cowoncy  •  /deposit and /withdraw move funds between balances")
+    return {"embed": embed}
+
+
+async def answer(guild,user,line,selected=None):
     parts = line.casefold().split()
     head = parts[0] if parts else "help"
     key = ALIASES.get(head, head)
@@ -113,7 +130,7 @@ async def answer(guild,user,line):
             text = await asyncio.to_thread(run, guild.id, user.id,
                 f"grant {parts[2]} {parts[3]}", DATABASE, owner_id=OWNER_ID)
         elif parts[1:2]==["cash"] and len(parts)<=3:
-            return await answer(guild, user, " ".join(parts[1:]))
+            return await answer(guild, user, " ".join(parts[1:]), selected)
         else:
             text = ("Owner verified. Grants create Cowoncy in this server.\n"
                     "`owo owner add 10000` · Credit yourself\n"
@@ -128,12 +145,24 @@ async def answer(guild,user,line):
     if key == "ping":
         latency = bot.latency
         return {"content": f"🏓 | **Pong!** {latency*1000:.0f} ms" if math.isfinite(latency) else "🏓 | Connecting…"}
-    text = await asyncio.to_thread(run, guild.id, user.id, " ".join([key, *parts[1:]]), DATABASE)
-    if key == "cash" and len(parts)==1:
-        amount = int(text.split("·")[-1].split()[0])
-        return {"content": f"💶 | **{name}**, you currently have **__{amount:,}__ cowoncy!**"}
     if key == "cash":
-        return {"content": f"💶 | {text}"}
+        member, uid = user, user.id
+        if len(parts)>1:
+            match = re.fullmatch(r"<@!?([0-9]{1,20})>",parts[1])
+            if not match or len(parts)!=2:
+                return {"content":"Use `owo cash @player` with a Discord mention."}
+            uid = int(match[1])
+            member = selected or guild.get_member(uid)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(uid)
+                except discord.HTTPException:
+                    return {"content":"I couldn't find that player in this server."}
+        funds = await asyncio.to_thread(run, guild.id, uid, "wallet", DATABASE)
+        return balance_card(member, funds, uid)
+    text = await asyncio.to_thread(run, guild.id, user.id, " ".join([key, *parts[1:]]), DATABASE)
+    if key in ("deposit","withdraw") and isinstance(text,tuple):
+        return balance_card(user,text,user.id)
     titles = {"zoo":"🌱 Zoo", "shop":"🛍️ Shop", "inventory":"🎒 Inventory",
               "profile":"🎭 Profile", "leaderboard":"🏅 Cowoncy · Server top 10", "team":"🐾 Team"}
     if key in titles:
@@ -170,7 +199,7 @@ async def wallet_reply(interaction, action, player=None, amount=None):
     if amount is not None:
         action += f" {amount}"
     await interaction.response.defer(ephemeral=True)
-    result = await answer(interaction.guild, interaction.user, action)
+    result = await answer(interaction.guild, interaction.user, action, player)
     await interaction.followup.send(ephemeral=True, **result)
 
 
@@ -201,6 +230,48 @@ async def balance(interaction: discord.Interaction, player: discord.Member = Non
     await wallet_reply(interaction, "cash", player)
 
 
+@bot.tree.command(name="balance", description="Show your shared Cowoncy balance, holding and bank")
+@discord.app_commands.guild_only()
+async def shared_balance(interaction: discord.Interaction, player: discord.Member = None):
+    await wallet_reply(interaction, "cash", player)
+
+
+async def move_funds(i, action, amount):
+    await i.response.defer(ephemeral=True)
+    reply = await answer(i.guild, i.user, f"{action} {amount}")
+    await i.followup.send(ephemeral=True, **reply)
+
+
+@bot.tree.command(name="deposit", description="Move Cowoncy from your holding to your bank")
+@discord.app_commands.guild_only()
+async def deposit(interaction: discord.Interaction, amount: Amount):
+    await move_funds(interaction, "deposit", amount)
+
+
+@bot.tree.command(name="withdraw", description="Move Cowoncy from your bank to your holding")
+@discord.app_commands.guild_only()
+async def withdraw(interaction: discord.Interaction, amount: Amount):
+    await move_funds(interaction, "withdraw", amount)
+
+
+@owner_group.command(name="import-balance", description="Owner only · Manually credit a verified BotGhost balance once per player here")
+@discord.app_commands.describe(holding="Old holding only, excluding the bank", bank="Old bank only",
+                               confirm="True to credit once. This does not change BotGhost.")
+async def import_balance(interaction: discord.Interaction, player: discord.Member,
+                         holding: discord.app_commands.Range[int,0,999999999],
+                         bank: discord.app_commands.Range[int,0,999999999], confirm: bool=False):
+    if not is_owner(interaction.user) or player.bot or player.guild.id != interaction.guild_id:
+        return await interaction.response.send_message("Owner only. Choose a player in this server.",ephemeral=True)
+    if not confirm:
+        return await interaction.response.send_message(
+            f"Preview · Add {holding:,} holding and {bank:,} bank to {player.mention}. "
+            "No changes made. Retire the old wallet first, then set confirm to True.",ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
+    result = await asyncio.to_thread(run,interaction.guild_id,interaction.user.id,
+        f"import-wallet <@{player.id}> {holding} {bank}",DATABASE,owner_id=OWNER_ID)
+    await interaction.followup.send(result,ephemeral=True)
+
+
 @bot.tree.command(name="pray", description="Give yourself or another player +1 reputation every 12 hours")
 @discord.app_commands.guild_only()
 @discord.app_commands.describe(player="Leave blank to pray for yourself")
@@ -214,6 +285,8 @@ community_handler = None
 
 @bot.event
 async def on_message(message):
+    if message.guild and not message.author.bot and message.content.strip().casefold() == "balance":
+        return await message.channel.send(**await answer(message.guild,message.author,"cash"))
     if community_handler and await community_handler(message):
         return
     if message.guild and not message.author.bot and message.content.lower().startswith('owo '):

@@ -5,14 +5,18 @@ shop = dict(compass=80, shield=150, crown=400)
 usage = "hunt • zoo • team [animal] • battle @player • cash • daily • work • shop • buy item • inventory • sell animal • give @player amount • pray [@player] • profile • leaderboard • help"
 
 def fresh():
-    return dict(coins=0, pets={}, items=[], team='', xp=0, rep=0, wins=0, timers={})
+    return dict(coins=0, bank=0, pets={}, items=[], team='', xp=0, rep=0, wins=0, timers={})
+
+def total(player):
+    return player['coins'] + player.get('bank', 0)
+
 
 def play(p, players, cmd, args, target):
     pets, items = p['pets'], p['items']
     name = args[0] if args else ''
     def earn(n):
         p['coins'] += n
-        return f"+{n} Cowoncy · Balance {p['coins']}"
+        return f"+{n} Cowoncy · Balance {total(p)}"
     def power(player):
         return 3*animals[player['team']] + player['xp']//50 + 2*('shield' in player['items'])
     now = int(time.time())
@@ -44,7 +48,7 @@ def play(p, players, cmd, args, target):
         result = f"{p['team']} {a} vs {other['team']} {b} · " + ('Victory!' if a>b else 'Draw' if a==b else 'Defeat') + ' · +5 XP'
     elif cmd == 'daily': result=earn(100)
     elif cmd == 'work': result=earn(20)
-    elif cmd == 'cash': return f"Balance · {p['coins']} Cowoncy"
+    elif cmd == 'cash': return f"Balance · {total(p)} Cowoncy"
     elif cmd == 'shop': return 'Compass 80 · double hunt XP\nShield 150 · +2 power\nCrown 400 · profile badge'
     elif cmd == 'buy':
         if name not in shop or name in items: return 'Choose an unowned item from shop.'
@@ -77,8 +81,8 @@ def play(p, players, cmd, args, target):
     elif cmd == 'profile':
         return ('👑 ' if 'crown' in items else '')+f"Level {1+p['xp']//50} · {p['xp']} XP · {p['wins']} wins · {p['rep']} reputation · {len(pets)}/8 species"
     elif cmd == 'leaderboard':
-        ranks=sorted(players,key=lambda k:players[k]['coins'],reverse=True)
-        return '\n'.join(f"{i}. <@{k}> · {players[k]['coins']:,} Cowoncy" for i,k in enumerate(ranks[:10],1))
+        ranks=sorted(players,key=lambda k:total(players[k]),reverse=True)
+        return '\n'.join(f"{i}. <@{k}> · {total(players[k]):,} Cowoncy" for i,k in enumerate(ranks[:10],1))
     else: return 'Use /owo or owo followed by a command.\n'+usage
     p['timers'][cmd]=now+cooldown
     return result
@@ -97,7 +101,35 @@ def run(server,user,line,path='trail.db', *, owner_id=None):
             target = match.group(1) if match else None
             if cmd == 'rank-xp':
                 return p['xp']
-            if cmd == 'chat-xp':
+            if cmd == 'wallet':
+                return p['coins'], p.get('bank', 0)
+            if cmd in ('deposit', 'withdraw'):
+                if len(args)!=1 or not re.fullmatch('[1-9][0-9]{0,8}',args[0]):
+                    return f'Use `owo {cmd} 100` with a positive whole amount.'
+                amount = int(args[0])
+                source, dest = ('coins','bank') if cmd=='deposit' else ('bank','coins')
+                p.setdefault('bank',0)
+                if p[source] < amount:
+                    return 'Insufficient funds in holding.' if source=='coins' else 'Insufficient funds in bank.'
+                p[source] -= amount
+                p[dest] += amount
+                message = (p['coins'],p['bank'])
+            elif cmd == 'import-wallet':
+                if not owner_id or user != owner_id:
+                    return 'Only the configured owner can import a balance.'
+                if not target or len(args)!=3 or not all(re.fullmatch('[0-9]{1,9}',x) for x in args[1:]):
+                    return 'Select a player and enter whole amounts for holding and bank.'
+                holding, bank = map(int,args[1:])
+                if holding + bank == 0:
+                    return 'Enter a nonzero balance.'
+                recipient = players.setdefault(target,fresh())
+                if recipient.get('botghost_import'):
+                    return 'Already imported for this player in this server. No changes made.'
+                recipient['coins'] += holding
+                recipient['bank'] = recipient.get('bank',0) + bank
+                recipient['botghost_import'] = [holding,bank]
+                message = f"Credited <@{target}> once. New total **{total(recipient):,} Cowoncy**."
+            elif cmd == 'chat-xp':
                 now = int(time.time())
                 if p['timers'].get('chat-xp',0)>now:
                     return 0
@@ -112,11 +144,11 @@ def run(server,user,line,path='trail.db', *, owner_id=None):
                 amount = int(args[1])
                 recipient = players.setdefault(target, fresh())
                 recipient['coins'] += amount
-                message = f"Added **{amount:,} Cowoncy** to <@{target}>. Balance **{recipient['coins']:,}**."
+                message = f"Added **{amount:,} Cowoncy** to <@{target}>. Balance **{total(recipient):,}**."
             elif cmd == 'cash' and args:
                 if not target or len(args)!=1:
                     return 'Use `owo cash @player` with a Discord mention.'
-                balance = players.get(target, {}).get('coins', 0)
+                balance = total(players.get(target, fresh()))
                 return f"<@{target}> has **__{balance:,}__ cowoncy** in this server."
             else:
                 message=play(p,players,cmd,args,target)

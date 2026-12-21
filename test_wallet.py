@@ -20,3 +20,18 @@ class WalletTests(unittest.TestCase):
             self.assertIn('9900 Cowoncy', play('cash'))
             self.assertIn('100__', play('cash <@3>'))
             self.assertIn('__0__', play('cash <@3>',server=8))
+
+    def test_shared_wallet(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def play(line, user=1):
+                return run(7, user, line, folder+'/db', owner_id=1)
+            play('grant <@1> 999999')
+            self.assertIn('Only',play('import-wallet <@1> 20 0',2))
+            self.assertEqual(play('wallet'),(999999,0))
+            play('import-wallet <@1> 20 0')
+            self.assertIn('Already',play('import-wallet <@1> 20 0'))
+            self.assertEqual(play('deposit 19'),(1000000,19))
+            self.assertIn('Insufficient',play('withdraw 20'))
+            self.assertIn('1,000,019 Cowoncy',play('leaderboard'))
+            self.assertEqual(play('withdraw 19'),(1000019,0))
+            self.assertEqual(play('wallet',2),(0,0))
