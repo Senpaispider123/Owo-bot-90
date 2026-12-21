@@ -8,7 +8,8 @@ intents.message_content = os.getenv('ENABLE_PREFIX','1')=='1'
 
 class Trail(commands.Bot):
     async def setup_hook(self):
-        await self.tree.sync()
+        synced = await self.tree.sync()
+        print("Synced commands", sorted(cmd.name for cmd in synced), flush=True)
 
 # Keep the owner's Discord ID out of the public repository.
 OWNER_ID = int(os.getenv("BOT_OWNER_ID") or "0")
@@ -74,7 +75,7 @@ def help_card(user, topic):
         chips = " ".join(f"`{cmd}`" for cmd in commands.split() if cmd != "give" or is_owner(user))
         result["embed"].add_field(name=title, value=chips, inline=False)
     if is_owner(user):
-        result["embed"].add_field(name="🔑 Owner", value="`owner add` `owner give` `owner cash` · Try `owo owner`", inline=False)
+        result["embed"].add_field(name="🔑 Owner", value="`/owner add` `/owner give` `/owner cash` `/give` `/cash`", inline=False)
     return result
 
 
@@ -136,6 +137,56 @@ async def trail(interaction:discord.Interaction, command:str='help'):
         return await interaction.response.send_message('Play in a server.')
     await interaction.response.defer()
     await interaction.followup.send(**await answer(interaction.guild,interaction.user,command))
+
+owner_group = discord.app_commands.Group(
+    name="owner", description="Manage Cowoncy as the bot owner", guild_only=True)
+bot.tree.add_command(owner_group)
+Amount = discord.app_commands.Range[int, 1, 999999999]
+
+
+async def wallet_reply(interaction, action, player=None, amount=None):
+    if not interaction.guild:
+        return await interaction.response.send_message("Use this in a server.", ephemeral=True)
+    if (action != "cash" or player is not None) and not is_owner(interaction.user):
+        return await interaction.response.send_message(
+            "🔒 Owner only. Use `/cash` without a player for your balance.", ephemeral=True)
+    if player is not None:
+        if player.bot or player.guild.id != interaction.guild.id:
+            return await interaction.response.send_message("Choose a player in this server.", ephemeral=True)
+        action += f" <@{player.id}>"
+    if amount is not None:
+        action += f" {amount}"
+    await interaction.response.defer(ephemeral=True)
+    result = await answer(interaction.guild, interaction.user, action)
+    await interaction.followup.send(ephemeral=True, **result)
+
+
+@owner_group.command(name="add", description="Owner only · Create Cowoncy for yourself")
+async def owner_add(interaction: discord.Interaction, amount: Amount):
+    await wallet_reply(interaction, "owner add", amount=amount)
+
+
+@owner_group.command(name="give", description="Owner only · Credit a player without spending your balance")
+async def owner_give(interaction: discord.Interaction, player: discord.Member, amount: Amount):
+    await wallet_reply(interaction, "owner give", player, amount)
+
+
+@owner_group.command(name="cash", description="Owner only · Check a player’s Cowoncy balance")
+async def owner_cash(interaction: discord.Interaction, player: discord.Member):
+    await wallet_reply(interaction, "owner cash", player)
+
+
+@bot.tree.command(name="give", description="Owner only · Transfer Cowoncy from your own balance")
+@discord.app_commands.guild_only()
+async def transfer(interaction: discord.Interaction, player: discord.Member, amount: Amount):
+    await wallet_reply(interaction, "give", player, amount)
+
+
+@bot.tree.command(name="cash", description="Check your balance. Only the owner can select another player.")
+@discord.app_commands.guild_only()
+async def balance(interaction: discord.Interaction, player: discord.Member = None):
+    await wallet_reply(interaction, "cash", player)
+
 
 @bot.event
 async def on_message(message):
