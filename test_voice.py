@@ -99,6 +99,11 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             user.voice=Obj(channel=target,mute=False)
             guild.voice_client=MagicMock(channel=target)
             guild.voice_client.is_connected.return_value=True
+            msg.content='owo play https://youtu.be/jdCoUCk6Et0'
+            with unittest.mock.patch.object(v,'search_song',return_value=None) as lookup:
+                await handle(msg)
+                lookup.assert_called_once_with('Dollar by G Khan',channel)
+                self.assertIn('No voice catalog match',channel.send.await_args.args[0])
             msg.content='owo play Summer Day'
             with unittest.mock.patch.object(v,'search_song',return_value=None):
                 await handle(msg)
@@ -205,30 +210,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await v.prepare(track,70),'audio')
             start.assert_called_once_with(track.data,70)
 
-    async def test_watch(self):
-        with tempfile.TemporaryDirectory() as folder:
-            bot = commands.Bot(command_prefix='owo ',intents=discord.Intents.default())
-            handle = v.install(bot,community.Store(folder+'/db'))
-            guild=Obj(id=1,me=Obj())
-            user=Obj(bot=False,voice=None)
-            send=AsyncMock()
-            msg=Obj(author=user,guild=guild,channel=Obj(send=send),webhook_id=None,
-                    content='OwO Watch Dollar by G Khan',attachments=[])
-            await handle(msg)
-            self.assertIn('Join a regular',send.await_args.args[0])
-            vc=MagicMock(spec=discord.VoiceChannel)
-            vc.permissions_for.return_value=discord.Permissions.all()
-            user.voice=Obj(channel=vc)
-            vc.create_invite=AsyncMock(return_value=Obj(url='https://discord.gg/example'))
-            await handle(msg)
-            self.assertIn('jdCoUCk6Et0',send.await_args.args[0])
-            self.assertEqual(send.await_args.kwargs['view'].children[0].url,'https://discord.gg/example')
-            args=vc.create_invite.await_args.kwargs
-            self.assertEqual((args['target_application_id'],args['max_age'],args['max_uses']),(880218394199220334,300,1))
-            msg.content='owo watch Piano'
-            vc.permissions_for.return_value=discord.Permissions.none()
-            with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':''}):
-                await handle(msg)
-            self.assertIn('Piano',send.await_args.args[0])
-            self.assertIsNone(send.await_args.kwargs['view'])
-            vc.create_invite.assert_awaited_once()
+    async def test_video_link(self):
+        self.assertNotIn('watch',v.COMMANDS)
+        self.assertEqual(v.youtube_id('https://youtu.be/M_7TAJ9oqcs?si=example'),'M_7TAJ9oqcs')
+        self.assertEqual(v.youtube_id('https://music.youtube.com/watch?v=jdCoUCk6Et0'),'jdCoUCk6Et0')
+        self.assertIsNone(v.youtube_id('https://youtube.com.example/watch?v=jdCoUCk6Et0'))
+        self.assertEqual(await v.video_title('jdCoUCk6Et0'),'Dollar by G Khan')

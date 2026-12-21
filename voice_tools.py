@@ -7,7 +7,7 @@ from importlib.metadata import version
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 import os
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
 import aiohttp
 import io
 import math
@@ -34,14 +34,14 @@ SOUNDS = {
     "drum": (130, 92, 74, 65),
 }
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
-COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube yt search watch".split())
+COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube yt search".split())
 GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo play Song Name` · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "`owo watch Song Name` · Open Watch Together in your voice channel.\n"
+         "`owo play YouTube-link` · Search voice catalogs by video title.\n"
          "Sources · Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
@@ -476,6 +476,46 @@ def title_key(value):
     return ' '.join(value.casefold().split())
 
 
+def youtube_id(url):
+    try:
+        parts = urlsplit(url.strip('<>'))
+    except ValueError:
+        return None
+    if parts.scheme not in ('http','https'):
+        return None
+    if parts.netloc.lower()=='youtu.be':
+        video = parts.path.strip('/')
+    elif parts.netloc.lower() in ('youtube.com','www.youtube.com','music.youtube.com','m.youtube.com'):
+        if parts.path=='/watch':
+            video = parse_qs(parts.query).get('v',[''])[0]
+        elif parts.path.startswith(('/shorts/','/live/','/embed/')):
+            video = parts.path.split('/',2)[2]
+        else:
+            return None
+    else:
+        return None
+    return video if re.fullmatch(r'[a-zA-Z0-9_-]{11}',video) else None
+
+
+async def video_title(video):
+    if video in ('jdCoUCk6Et0','KxW0Xt_KJTM'):
+        return 'Dollar by G Khan'
+    params = {'url':'https://www.youtube.com/watch?v='+video,'format':'json'}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+            async with session.get('https://www.youtube.com/oembed',params=params,allow_redirects=False) as response:
+                if response.status != 200:
+                    return None
+                data = await response.json()
+                title = re.sub(r'(?i)[(\[](?:official )?(?:music video|video|audio|lyrics?)[)\]]',' ',data['title'])
+                artist = data.get('author_name','')
+                if artist.endswith(' - Topic'):
+                    title += ' by '+artist[:-8]
+                return ' '.join(title.split())[:120] or None
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def youtube_search(query):
     return "https://www.youtube.com/results?" + urlencode({"search_query":query})
 
@@ -698,36 +738,6 @@ def install(bot, store):
             result = await youtube_result(query)
         return result
 
-    async def watch(message, title):
-        if not title or len(title)>120:
-            return "Try `owo watch Dollar by G Khan` with a title up to 120 characters.", None
-        channel = getattr(message.author.voice, 'channel', None)
-        if not isinstance(channel, discord.VoiceChannel):
-            return "Join a regular voice channel first, then repeat your watch command.", None
-        link = await video_link(message.guild.id, title)
-        if getattr(message.author.voice, 'channel', None) != channel:
-            return "Your voice channel changed. Please try again.", None
-        safe = title.replace('`', '’').replace('\n', ' ')
-        selection = f"Paste this link into Watch Together search: `{link}`" if link else f"Search in Watch Together for `{safe}`"
-        manual = "Open **Activities → Watch Together** in your voice channel."
-        view = None
-        if all(channel.permissions_for(member).create_instant_invite
-               for member in (message.author, message.guild.me)):
-            try:
-                invite = await channel.create_invite(
-                    target_type=discord.InviteTarget.embedded_application,
-                    target_application_id=880218394199220334,
-                    max_age=300, max_uses=1, unique=True, reason='OwO Watch Together')
-            except discord.HTTPException:
-                manual = "Discord couldn't create an invite. " + manual
-            else:
-                view = discord.ui.View(timeout=None)
-                view.add_item(discord.ui.Button(label="Launch Watch Together",url=invite.url))
-                manual = "Tap **Launch Watch Together** (one use, expires in 5 minutes)."
-        else:
-            manual += " The launch button needs Create Invite for both you and the bot."
-        return f"🎬 **Watch Together**\n{manual}\n{selection} and select the video to play it.", view
-
     async def youtube_reply(gid, query, missed):
         intro = "No streamable match in voice. " if missed else ""
         result = await video_link(gid, query)
@@ -746,21 +756,35 @@ def install(bot, store):
         action = parts[1].lower()
         title = parts[2].strip() if len(parts)>2 else ''
         attachment = next(iter(message.attachments),None)
-        if action=='watch':
-            text, view = await watch(message,title)
-            await message.channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
-            return True
         if action in ('yt','search'):
             if action=='search':
                 title = re.sub(r'^youtube(?:\s+|$)', '', title, flags=re.I)
             action='youtube'
+        video = None
+        if action=='play' and not attachment and title.strip('<>').lower().startswith(('http://','https://')):
+            video = youtube_id(title)
+            error = None
+            if not video:
+                error = "Use a YouTube video link or type the song and artist."
+            elif not isinstance(getattr(message.author.voice,'channel',None), discord.VoiceChannel):
+                error = "Join a regular voice channel first."
+            else:
+                title = await video_title(video)
+                if not title:
+                    error = "I couldn't read the video title. Try `owo play Song by Artist`."
+            if error:
+                await message.channel.send(error)
+                return True
         if action in ('save','youtube') or (action=='play' and title and not attachment):
             text = await song_command(message,action,title,attachment)
         else:
             text = await request(message.author,message.channel,action,title,attachment)
         view = None
         if isinstance(text, tuple) and text[0]=='youtube':
-            text, view = await youtube_reply(message.guild.id,text[1],action=='play')
+            if video:
+                text = "No voice catalog match for **"+discord.utils.escape_markdown(title)+"**. Open outside voice: https://www.youtube.com/watch?v="+video
+            else:
+                text, view = await youtube_reply(message.guild.id,text[1],action=='play')
         await message.channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
         return True
 

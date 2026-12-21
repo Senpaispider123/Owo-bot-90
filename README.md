@@ -45,4 +45,4 @@ Optional local favorites: attach a permitted audio file to `owo save Song Name` 
 
 `owo youtube Song Name` (also `owo yt` or `owo search youtube`) and unsuccessful voice searches offer a YouTube search button. Dollar by G Khan has a built-in official video link. Optionally configure YOUTUBE_API_KEY in the host's secret settings with YouTube Data API v3 enabled for a direct video result. The search phrase is sent to YouTube when this integration is enabled. YouTube playback uses the video player, outside the voice queue.
 
-Use `owo watch Song Name` while in voice. With Create Invite for both requester and bot, the button opens a single-use Watch Together invite valid for five minutes. Otherwise open Watch Together manually from Activities. Search with the supplied title or video link and select the video. Discord controls playback. YouTube lookup uses the same settings as `owo youtube`.
+Use `owo play <YouTube video URL>` for catalog matching. The bot requests public title metadata from YouTube and searches the same four voice providers. It does not stream the YouTube audio.
