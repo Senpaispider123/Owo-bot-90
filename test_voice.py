@@ -216,3 +216,28 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(v.youtube_id('https://music.youtube.com/watch?v=jdCoUCk6Et0'),'jdCoUCk6Et0')
         self.assertIsNone(v.youtube_id('https://youtube.com.example/watch?v=jdCoUCk6Et0'))
         self.assertEqual(await v.video_title('jdCoUCk6Et0'),'Dollar by G Khan')
+
+    async def test_node(self):
+        from unittest.mock import patch
+        with patch.object(v.music_node,'ready',True), patch.object(v.music_node,'search',return_value=[('Dollar','encoded')]) as search:
+            track=v.search_song('https://youtu.be/jdCoUCk6Et0',None)
+            self.assertEqual(track.fmt,'node')
+            self.assertEqual(search.call_args.args[1],'jdCoUCk6Et0')
+            track.alternatives=[v.Track('backup','audius','ABC')]
+            with patch.object(v.music_node,'Frames',side_effect=ValueError()), patch.object(v,'start_stream',return_value='ok'):
+                self.assertEqual(await v.prepare(track,70),'ok')
+                self.assertEqual(track.label,'backup')
+
+    async def test_node_frames(self):
+        from unittest.mock import patch
+        from io import BytesIO
+        encoder=discord.opus.Encoder()
+        sample=v.tone('chime')
+        data=b''
+        for pos in range(44,len(sample)-3840,3840):
+            frame=encoder.encode(sample[pos:pos+3840],960)
+            data+=len(frame).to_bytes(2,'big')+frame
+        with patch.object(v.music_node,'request',return_value=BytesIO(data)):
+            audio=v.music_node.Frames('test')
+            self.assertEqual(len(audio.read()),3840)
+            audio.cleanup()

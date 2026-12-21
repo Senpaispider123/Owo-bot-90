@@ -98,15 +98,20 @@ def run():
             except Exception:
                 time.sleep(1)
         if ready and attempt==0:
-            try:
-                songs=search('Dollar by G Khan')
-                print('Music node Dollar results',len(songs),flush=True)
-                if songs:
-                    audio=Frames(songs[0][1])
-                    audio.cleanup()
-                    print('Music node Dollar audio passed',flush=True)
-            except Exception as exc:
-                print('Music node sample unavailable',type(exc).__name__,getattr(exc,'code',None),flush=True)
+            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-source-tested'
+            if not marker.exists():
+                try:
+                    for query in ('Dollar by G Khan','lofi'):
+                        songs=search(query,source='scsearch')
+                        print('Music node SoundCloud',query,'results',len(songs),flush=True)
+                        if songs:
+                            audio=Frames(songs[0][1])
+                            audio.cleanup()
+                            print('Music node SoundCloud audio passed',query,flush=True)
+                            break
+                    marker.touch()
+                except Exception as exc:
+                    print('Music node sample unavailable',type(exc).__name__,getattr(exc,'code',None),flush=True)
         if not ready and proc.poll() is None:
             proc.terminate()
         proc.wait()

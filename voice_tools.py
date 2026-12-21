@@ -42,7 +42,7 @@ GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "`owo play YouTube-link` · Try the video, then search by title.\n"
+         "`owo play YouTube-link` · Try the video, then SoundCloud.\n"
          "Sources · Lavalink, Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
@@ -96,6 +96,7 @@ class Track:
     data: object
     channel: object = None
     alternatives: list = field(default_factory=list)
+    fallback_title: str = ''
 
 
 @dataclass
@@ -174,10 +175,13 @@ def node_tracks(query, channel, video=None, source='ytsearch'):
 def search_song(query, channel):
     video = youtube_id(query)
     if video:
-        return next(iter(node_tracks(query,channel,video)),None)
+        direct = next(iter(node_tracks(query,channel,video)),None)
+        if direct:
+            direct.fallback_title = 'Dollar by G Khan' if video in ('jdCoUCk6Et0','KxW0Xt_KJTM') else direct.label.rsplit(' · ',1)[0]
+        return direct
     source, sep, rest = query.partition(':')
     source = source.strip().lower()
-    if sep and source in ('audius','wiki','archive','jamendo'):
+    if sep and source in ('audius','wiki','archive','jamendo','soundcloud','youtube'):
         query = rest.strip()
     else:
         source = 'auto'
@@ -190,10 +194,12 @@ def search_song(query, channel):
                  'wiki':lambda:[catalog_track(r,channel) for r in catalogs.commons(query)],
                  'archive':lambda:[catalog_track(r,channel) for r in catalogs.archive(query)]}
     if music_node.ready:
-        providers = {'youtube':lambda:node_tracks(original,channel),
-                     'soundcloud':lambda:node_tracks(original,channel,source='scsearch'),**providers}
+        providers = {'soundcloud':lambda:node_tracks(original,channel,source='scsearch'),
+                     'youtube':lambda:node_tracks(original,channel),**providers}
     jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}
-    # Don't hold up two available sources for a slow third service.
+    if not jobs:
+        return None
+    # Limit the wait for slower providers.
     done, pending = wait(jobs.values(),timeout=16 if source!='auto' else 5)
     if pending:
         has_result = any(not f.exception() and f.result() for f in done)
@@ -221,7 +227,7 @@ def search_song(query, channel):
     # Prefer one result from each provider before trying a second recording.
     options.sort(key=lambda x: len(x.label.split(' — ')[0]) if x.fmt=='catalog' else 0)
     first = options[0]
-    other = [t for t in options[1:] if t.fmt!=first.fmt or
+    other = [t for t in options[1:] if t.fmt!=first.fmt or t.fmt=='node' or
              (t.fmt=='catalog' and t.data.provider!=first.data.provider)]
     first.alternatives = (other+[t for t in options[1:] if t not in other])[:3]
     return first
@@ -324,6 +330,9 @@ async def prepare(track, volume):
                     return discord.PCMVolumeTransformer(pcm,volume=volume/100)
                 return await asyncio.to_thread(start_stream,track.data,volume)
             except (OSError, HTTPException, ValueError):
+                if not track.alternatives and track.fallback_title:
+                    title,track.fallback_title=track.fallback_title,''
+                    track.alternatives=await asyncio.to_thread(node_tracks,title,track.channel,None,'scsearch')
                 if not track.alternatives:
                     raise
                 backup = track.alternatives.pop(0)
