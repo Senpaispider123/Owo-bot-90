@@ -91,7 +91,7 @@ def help_card(user, topic):
         result["embed"].add_field(name=title, value=chips, inline=False)
     if is_owner(user):
         result["embed"].add_field(name="🔑 Owner", value="`/owner add` `/owner give` `/owner cash` `/give` `/cash`", inline=False)
-    result["embed"].set_footer(text="Server tools · /features    •    Level card · /rank    •    Music · /voice")
+    result["embed"].set_footer(text="Server tools · /features    •    Level card · /rank    •    Music · owo voice")
     return result
 
 

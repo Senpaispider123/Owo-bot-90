@@ -39,7 +39,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             bot = commands.Bot(command_prefix='owo ',intents=discord.Intents.default())
             store = community.Store(d+'/tools.db')
             handle = v.install(bot,store)
-            self.assertTrue(v.COMMANDS.issubset({c.to_dict(bot.tree)['name'] for c in bot.tree.get_commands()}))
+            self.assertTrue(v.COMMANDS.isdisjoint({c.to_dict(bot.tree)['name'] for c in bot.tree.get_commands()}))
             channel = MagicMock(spec=discord.VoiceChannel)
             channel.permissions_for.return_value=discord.Permissions.all()
             vc = MagicMock(channel=channel)
@@ -51,6 +51,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                 msg.content='owo '+text
                 self.assertTrue(await handle(msg))
                 return msg.channel.send.await_args.args[0]
+            self.assertIn('owo play',await send('voice'))
+            self.assertNotIn('/play',await send('voice'))
             self.assertIn('Manage Server',await send('voicewelcome on'))
             self.assertFalse(store.get(1,'voicewelcome'))
             member.guild_permissions.manage_guild=True
@@ -64,3 +66,26 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             vc.channel = Obj()
             self.assertIn('current voice channel',await send('stop'))
             vc.stop.assert_called_once()
+
+    async def test_named_track(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bot = commands.Bot(command_prefix='owo ',intents=discord.Intents.default())
+            handle = v.install(bot,community.Store(folder+'/db'))
+            guild=Obj(id=1,voice_client=None,me=Obj())
+            user=Obj(id=10,guild=guild,bot=False,voice=None)
+            channel=Obj(id=15,send=AsyncMock(),fetch_message=AsyncMock(),
+                        permissions_for=lambda _:discord.Permissions.all())
+            msg=Obj(author=user,guild=guild,id=8,channel=channel,webhook_id=None,
+                    content='owo save My Song',attachments=[Obj(id=14,filename='track.mp3',size=100)])
+            await handle(msg)
+            self.assertIn('Saved',channel.send.await_args.args[0])
+            channel.fetch_message.return_value=Obj(attachments=msg.attachments)
+            msg.attachments=[]
+            msg.content='OWO PLAY my    song'
+            await handle(msg)
+            channel.fetch_message.assert_awaited_once_with(8)
+            self.assertIn('Join a regular',channel.send.await_args.args[0])
+            with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':''}):
+                msg.content='owo play A & B'
+                await handle(msg)
+                self.assertIn('search_query=A+%26+B',channel.send.await_args.args[0])

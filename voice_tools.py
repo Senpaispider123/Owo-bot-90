@@ -1,5 +1,8 @@
 """One playback queue per Discord server. No incoming voice is recorded."""
 import asyncio
+import os
+from urllib.parse import urlencode
+import aiohttp
 import io
 import math
 import re
@@ -11,10 +14,8 @@ import wave
 from array import array
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Literal
 
 import discord
-from discord import app_commands as app
 from discord.ext import tasks
 
 SOUNDS = {
@@ -26,14 +27,14 @@ SOUNDS = {
     "drum": (130, 92, 74, 65),
 }
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
-COMMANDS = set("join leave play pause resume stop skip volume queue sound tts voicewelcome voice".split())
+COMMANDS = set("join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
 GUIDE = ("🎵 **Voice controls** · Join a voice channel first.\n"
          "`owo play` + audio attachment · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "Slash commands work too. Use `/play` to upload music.")
+         "`owo save Song Name` + file · `owo play Song Name` · `owo youtube Song Name`")
 
 
 def tone(name):
@@ -158,7 +159,7 @@ async def complete(guild, room, track, error):
 def make_track(action, arg, attachment, channel):
     if action == 'play':
         if not attachment:
-            raise ValueError("Attach an MP3, WAV, OGG, Opus or FLAC file to `owo play` or `/play`.")
+            raise ValueError("Attach an MP3, WAV, OGG, Opus or FLAC file to `owo play`.")
         fmt = FORMATS.get(attachment.filename.rsplit('.',1)[-1].lower())
         if not fmt or not 0 < attachment.size <= 12*1024*1024:
             raise ValueError("Use MP3, WAV, OGG, Opus or FLAC up to 12 MiB.")
@@ -172,6 +173,33 @@ def make_track(action, arg, attachment, channel):
         if arg.lower() not in SOUNDS:
             raise ValueError("Choose a sound · " + " · ".join(SOUNDS))
         return Track(arg.lower(),"tone",arg.lower(),channel)
+
+
+def title_key(value):
+    return ' '.join(value.casefold().split())
+
+
+def youtube_search(query):
+    return "https://www.youtube.com/results?" + urlencode({"search_query":query})
+
+
+async def youtube_result(query):
+    key = os.getenv('YOUTUBE_API_KEY')
+    if not key:
+        return None
+    params = dict(part='snippet',type='video',q=query,maxResults=1,
+                  videoEmbeddable='true',videoSyndicated='true',safeSearch='strict')
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7)) as session:
+            async with session.get("https://youtube.googleapis.com/youtube/v3/search",
+                                   params=params,headers={"X-Goog-Api-Key":key},allow_redirects=False) as response:
+                if response.status != 200:
+                    return None
+                video = (await response.json())['items'][0]['id']['videoId']
+                if re.fullmatch('[A-Za-z0-9_-]{11}',video):
+                    return f"https://www.youtube.com/watch?v={video}"
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, IndexError, KeyError, TypeError):
+        return None
 
 
 def install(bot, store):
@@ -290,62 +318,65 @@ def install(bot, store):
             print('Voice request error',type(exc).__name__,flush=True)
             return "Voice connection failed. Check Connect and Speak permissions, then try again."
 
+    search_times = {}
+
+    async def song_command(message,action,title,attachment):
+        channel = message.channel
+        gid = message.guild.id
+        name = title_key(title)
+        if not name or len(name)>120:
+            return "Enter a song title of up to 120 characters."
+        key = f"song:{channel.id}:{name}"
+        if action == 'save':
+            if not attachment:
+                return "Attach audio you can share to `owo save Song Name`. Keep the message for playback."
+            try:
+                make_track('play','',attachment,channel)
+            except ValueError as exc:
+                return str(exc)
+            old = store.get(gid,key)
+            if old and old[2]!=message.author.id and not message.author.guild_permissions.manage_messages:
+                return "That title is taken. Choose another title."
+            store.put(gid,key,[message.id,attachment.id,message.author.id])
+            return "🎵 Saved in this text channel. Use `owo play` followed by the same title. Delete the original message to remove the audio."
+        entry = store.get(gid,key) if action=='play' else None
+        if entry:
+            if not channel.permissions_for(message.author).read_message_history:
+                return "You need Read Message History to play a saved track."
+            try:
+                original = await channel.fetch_message(entry[0])
+                saved = next((a for a in original.attachments if a.id==entry[1]),None)
+            except discord.NotFound:
+                saved = None
+            except discord.HTTPException:
+                return "I couldn't read that track. Check my Read Message History permission."
+            if saved:
+                return await request(message.author,channel,'play',title,saved)
+            if store.get(gid,key)==entry:
+                store.put(gid,key,None)
+        url = youtube_search(title)
+        if os.getenv('YOUTUBE_API_KEY') and time.monotonic()-search_times.get(gid,-30)>=8:
+            search_times[gid]=time.monotonic()
+            result = await youtube_result(title)
+            if result:
+                return f"▶️ Play on YouTube · {result}"
+        return f"🔎 [Search YouTube for this song]({url})\nFor voice playback, attach audio to `owo save Song Name`, then use `owo play Song Name` here."
+
     async def prefix(message):
         if not message.guild or message.author.bot or message.webhook_id:
             return False
         parts = message.content.strip().split(maxsplit=2)
         if len(parts)<2 or parts[0].lower()!='owo' or parts[1].lower() not in COMMANDS:
             return False
-        text = await request(message.author,message.channel,parts[1].lower(),
-                             parts[2] if len(parts)>2 else '',next(iter(message.attachments),None))
+        action = parts[1].lower()
+        title = parts[2].strip() if len(parts)>2 else ''
+        attachment = next(iter(message.attachments),None)
+        if action in ('save','youtube') or (action=='play' and title and not attachment):
+            text = await song_command(message,action,title,attachment)
+        else:
+            text = await request(message.author,message.channel,action,title,attachment)
         await message.channel.send(text,allowed_mentions=discord.AllowedMentions.none())
         return True
-
-    async def slash(i,action,arg='',attachment=None):
-        await i.response.defer(ephemeral=True)
-        result = await request(i.user,i.channel,action,arg,attachment)
-        await i.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
-
-    def simple(name,description):
-        @bot.tree.command(name=name,description=description)
-        @app.guild_only()
-        async def command(i: discord.Interaction):
-            await slash(i,name)
-
-    for name,desc in {
-        'voice':'Show the music and soundboard guide','join':'Join your current voice channel',
-        'leave':'Leave voice and clear the queue','skip':'Skip the current track',
-        'pause':'Pause playback','resume':'Resume playback','stop':'Stop and clear the queue',
-        'queue':'Show the current track and upcoming audio',
-    }.items():
-        simple(name,desc)
-
-    @bot.tree.command(name='play',description='Play or queue an uploaded audio file · up to 12 MiB and 10 minutes')
-    @app.guild_only()
-    async def play(i: discord.Interaction, audio: discord.Attachment):
-        await slash(i,'play',attachment=audio)
-
-    @bot.tree.command(name='sound',description='Play a built-in sound effect')
-    @app.guild_only()
-    async def sound(i: discord.Interaction, effect: Literal['chime','laser','win','sad','pop','drum']):
-        await slash(i,'sound',effect)
-
-    @bot.tree.command(name='tts',description='Read a short message aloud in your voice channel')
-    @app.guild_only()
-    async def tts(i: discord.Interaction, text: app.Range[str,1,180]):
-        await slash(i,'tts',text)
-
-    @bot.tree.command(name='volume',description='Set playback volume for this server')
-    @app.guild_only()
-    async def volume(i: discord.Interaction, percent: app.Range[int,0,100]):
-        await slash(i,'volume',str(percent))
-
-    @bot.tree.command(name='voicewelcome',description='Greet members joining the bot’s active voice channel')
-    @app.guild_only()
-    @app.default_permissions(manage_guild=True)
-    @app.checks.has_permissions(manage_guild=True)
-    async def welcome(i: discord.Interaction, mode: Literal['on','off']):
-        await slash(i,'voicewelcome',mode)
 
     @bot.listen()
     async def on_voice_state_update(member,before,after):
