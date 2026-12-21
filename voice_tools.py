@@ -134,11 +134,22 @@ def choose_song(items, query, channel):
 
 
 def search_audius(query, channel):
-    query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
-    params = urlencode({'query':query,'limit':5})
-    request = Request(API+'tracks/search?'+params, headers={'User-Agent':AGENT})
-    with urlopen(request,timeout=15) as response:
-        return choose_song(json.loads(response.read(2000000))['data'],query,channel)
+    parts = re.split(r'\s+by\s+',query,maxsplit=1,flags=re.I)
+    full = ' '.join(parts)
+    for term in dict.fromkeys([full, *parts]):
+        params = urlencode({'query':term,'limit':30})
+        request = Request(API+'tracks/search?'+params, headers={'User-Agent':AGENT})
+        with urlopen(request,timeout=5) as response:
+            rows = json.loads(response.read(3000000))['data']
+        if len(parts)==2:
+            title, artist = parts
+            rows = [r for r in rows if catalogs.matches(title,r.get('title') or '')
+                    and catalogs.matches(artist,(r.get('title') or '')+' '+((r.get('user') or {}).get('name') or ''))]
+            rows.sort(key=lambda r: catalogs.words(r['title'])!=catalogs.words(title))
+        match = choose_song(rows,full,channel)
+        if match:
+            return match
+    return None
 
 
 SEARCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix='catalog')
@@ -159,10 +170,11 @@ def search_song(query, channel):
         query = rest.strip()
     else:
         source = 'auto'
+    original = query
     query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
     if not catalogs.words(query):
         return None
-    providers = {'audius':lambda:search_audius(query,channel),
+    providers = {'audius':lambda:search_audius(original,channel),
                  'wiki':lambda:[catalog_track(r,channel) for r in catalogs.commons(query)],
                  'archive':lambda:[catalog_track(r,channel) for r in catalogs.archive(query)]}
     jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}

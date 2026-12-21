@@ -175,3 +175,17 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(src.read())
         src.cleanup()
         self.assertTrue(src.stream.response.closed)
+
+    async def test_artist_retry(self):
+        import json
+        from unittest.mock import patch
+        row=dict(id='123',title='Dollar',duration=130,is_streamable=True,user={'name':'G Khan'})
+        with patch.object(v,'urlopen') as fetch:
+            fetch.return_value.__enter__.return_value.read.side_effect=[
+                json.dumps({'data':items}) for items in (
+                    [row | {'user':{'name':'Other'}}], [row | {'is_stream_gated':True}], [row])]
+            track=v.search_song('audius: Dollar by G Khan',None)
+            self.assertEqual(track.data,'123')
+            self.assertEqual(fetch.call_count,3)
+            self.assertIn('query=Dollar&',fetch.call_args_list[1].args[0].full_url)
+            self.assertIn('query=G+Khan&',fetch.call_args_list[2].args[0].full_url)
