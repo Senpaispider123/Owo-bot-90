@@ -9,13 +9,24 @@ class Trail(commands.Bot):
     async def setup_hook(self):
         await self.tree.sync()
 
-bot=Trail(command_prefix='owo ', intents=intents, help_command=None,
+# Keep the owner's Discord ID out of the public repository.
+OWNER_ID = int(os.getenv("BOT_OWNER_ID") or "0")
+bot=Trail(owner_id=OWNER_ID, command_prefix='owo ', intents=intents, help_command=None,
           allowed_mentions=discord.AllowedMentions.none())
 
 DATABASE = os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".", "trail.db")
 
 async def answer(guild,user,line):
-    text=await asyncio.to_thread(run,guild.id,user.id,line,DATABASE)
+    command = line.strip().casefold()
+    if command in ("owner", "owner status"):
+        if not OWNER_ID or not await bot.is_owner(user):
+            text = "Only the configured bot owner can use this command."
+        elif command == "owner":
+            text = "Owner verified. Use `owo owner status` to check the bot."
+        else:
+            text = f"Connected to {len(bot.guilds)} servers · Prefix commands {'on' if intents.message_content else 'off'}"
+    else:
+        text=await asyncio.to_thread(run,guild.id,user.id,line,DATABASE)
     return discord.Embed(title='🌿 OwO', description=text, color=0x207F66).set_footer(text=user.display_name)
 
 @bot.tree.command(name='owo',description='Enter a command such as hunt, daily, team fox or help')
