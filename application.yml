@@ -12,7 +12,7 @@ lavalink:
     password: ${MUSIC_PASSWORD}
     sources:
       youtube: false
-      soundcloud: true
+      soundcloud: false
       bandcamp: true
       twitch: false
       vimeo: false
@@ -20,6 +20,8 @@ lavalink:
       http: false
       local: false
 plugins:
+  soundy:
+    enabled: true
   youtube:
     enabled: true
     allowSearch: true

@@ -103,17 +103,20 @@ def run():
             except Exception:
                 time.sleep(1)
         if ready and attempt==0:
-            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-source-tested-430'
+            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-soundy-200'
             if not marker.exists():
                 try:
                     for query in ('Dollar by G Khan','lofi'):
                         songs=search(query,source='scsearch')
                         print('Music node SoundCloud',query,'results',len(songs),flush=True)
-                        if songs:
-                            audio=Frames(songs[0][1])
-                            audio.cleanup()
-                            print('Music node SoundCloud audio passed',query,flush=True)
-                            break
+                        for label, encoded in songs:
+                            try:
+                                audio=Frames(encoded)
+                                audio.cleanup()
+                                print('Music node SoundCloud audio passed',query,repr(label),flush=True)
+                                break
+                            except Exception as exc:
+                                print('Music node rejected recording',type(exc).__name__,flush=True)
                     marker.touch()
                 except Exception as exc:
                     print('Music node sample unavailable',type(exc).__name__,getattr(exc,'code',None),flush=True)
