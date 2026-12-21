@@ -67,6 +67,7 @@ def rank_card(user, xp):
 
 
 def install(bot, store, game_path, run, reserved):
+    reserved = reserved | {'ticket'}
     tree = bot.tree
     locks = {}
     cooldowns = {}
@@ -101,7 +102,7 @@ def install(bot, store, game_path, run, reserved):
                           description='Use `owo help` for animals, Cowoncy and the original game.')
         for title, body in [
             ('🌱 Progress','`/rank` · `/pray` · `/cash` · `owo top`'),
-            ('🎫 Support','`/ticket` · `/close-ticket`'),
+            ('🎫 Support','`owo ticket setup` · `owo ticket` · `/ticket` · `/close-ticket`'),
             ('💬 Custom replies','`/custom` · `/run` · `owo name`'),
             ('🛡️ Moderation','`/ban` · `/kick` · `/timeout` · `/purge`'),
             ('🎉 Community','`/giveaway` · `/reaction-role`'),
@@ -216,27 +217,75 @@ def install(bot, store, game_path, run, reserved):
         await i.followup.send(text,ephemeral=True)
         await log(i.guild,text)
 
-    @tree.command(name='ticket',description='Open a private support channel with staff')
-    @app.guild_only()
-    async def ticket(i: discord.Interaction):
-        g = i.guild
+    def save_staff(guild, role):
+        if not role or role.is_default() or role.managed:
+            return "Choose a dedicated staff role. Everyone and managed roles cannot be used."
+        store.put(guild.id,'tickets',role.id)
+        return f"🎫 New tickets will be visible to {role.mention} and administrators. Members can type `owo ticket`."
+
+    class TicketSetup(discord.ui.View):
+        def __init__(self, manager_id):
+            super().__init__(timeout=120)
+            self.manager_id = manager_id
+
+        @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Choose the support staff role")
+        async def choose(self, interaction, menu):
+            if interaction.user.id != self.manager_id or not interaction.permissions.manage_guild:
+                return await interaction.response.send_message("Only the manager who opened this menu can set the role.", ephemeral=True)
+            role = interaction.guild.get_role(menu.values[0].id)
+            if not role or role.is_default() or role.managed:
+                return await interaction.response.send_message("Choose a dedicated staff role.", ephemeral=True)
+            await interaction.response.edit_message(content=save_staff(interaction.guild,role),view=None,allowed_mentions=NO_PINGS)
+            self.stop()
+
+    async def prefix_ticket(message, args):
+        g, user, channel = message.guild, message.author, message.channel
+        if not args or args == ['open']:
+            try:
+                result = await open_ticket(g,user)
+            except discord.Forbidden:
+                result = "Check my Manage Channels, Manage Roles and channel messaging permissions."
+            except discord.HTTPException:
+                result = "I couldn't open your ticket. Please try again."
+            return await channel.send(result,allowed_mentions=NO_PINGS)
+        if args[0] != 'setup':
+            return await channel.send("Use `owo ticket`, `owo ticket setup` or `/close-ticket`.")
+        if not user.guild_permissions.manage_guild:
+            return await channel.send("You need Manage Server to configure tickets.")
+        if len(args)==1:
+            role = g.get_role(store.get(g.id,'tickets',0))
+            current = role.mention if role else "Not configured"
+            return await channel.send(
+                f"🎫 **Ticket setup** · Current staff: {current}\nChoose a role within 2 minutes or type `owo ticket setup @Staff`. This affects new tickets only.",
+                view=TicketSetup(user.id), allowed_mentions=NO_PINGS)
+        match = re.fullmatch(r'<@&([0-9]{1,20})>',args[1]) if len(args)==2 else None
+        if not match:
+            return await channel.send("Mention one staff role, like `owo ticket setup @Staff`.")
+        await channel.send(save_staff(g,g.get_role(int(match[1]))),allowed_mentions=NO_PINGS)
+
+    async def open_ticket(g,user):
         staff = g.get_role(store.get(g.id,'tickets',0))
-        if not staff or staff.is_default():
-            return await i.response.send_message("Ask a server manager to configure `/setup tickets` with a staff role.",ephemeral=True)
-        await i.response.defer(ephemeral=True)
-        key = f'open:{i.user.id}'
+        if not staff or staff.is_default() or staff.managed:
+            return "Ask a server manager to run `owo ticket setup` first."
+        key = f'open:{user.id}'
         async with locks.setdefault(g.id,asyncio.Lock()):
             ch = g.get_channel(store.get(g.id,key,0))
             if not ch:
                 allow = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True)
-                ch = await g.create_text_channel(f'ticket-{i.user.id}', overwrites={
+                ch = await g.create_text_channel(f'ticket-{user.id}', overwrites={
                     g.default_role:discord.PermissionOverwrite(view_channel=False),
-                    staff:allow, i.user:allow, g.me:allow},reason='Support ticket')
+                    staff:allow, user:allow, g.me:allow},reason='Support ticket')
                 store.put(g.id,key,ch.id)
-                store.put(g.id,f'ticket:{ch.id}',[i.user.id,staff.id])
+                store.put(g.id,f'ticket:{ch.id}',[user.id,staff.id])
                 await ch.send("🎫 **Support ticket**\nDescribe your issue here. Staff and administrators can read this channel. Use `/close-ticket` to close it.")
                 await log(g,f"Ticket opened · {ch.id}")
-        await i.followup.send(f"Your ticket · {ch.mention}",ephemeral=True)
+        return f"Your ticket · {ch.mention}"
+
+    @tree.command(name='ticket',description='Open a private support channel with staff')
+    @app.guild_only()
+    async def ticket(i: discord.Interaction):
+        await i.response.defer(ephemeral=True)
+        await i.followup.send(await open_ticket(i.guild,i.user),ephemeral=True)
 
     @tree.command(name='close-ticket',description='Close this ticket and keep its history for staff')
     @app.guild_only()
@@ -298,6 +347,10 @@ def install(bot, store, game_path, run, reserved):
         if not g or user.bot or message.webhook_id or not message.content:
             return
         line = message.content.strip().casefold()
+        words = line.split()
+        if words[:2] == ['owo','ticket']:
+            await prefix_ticket(message,words[2:])
+            return True
         if line.startswith('owo '):
             text = store.get(g.id,'command',{}).get(line[4:].strip())
             if text:
