@@ -28,7 +28,7 @@ GROUPS = {
 ALIASES = {"cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
 GUIDE = {
     "leaderboard": ("", "See the top 10 players by XP in this server."),
-    "cash": ("", "Check your Cowoncy balance."),
+    "cash": ("", "Check your balance or use `owo cash @player` to check another player."),
     "give": ("@player 20", "Send Cowoncy to a player in this server."),
     "daily": ("", "Collect 100 Cowoncy every 24 hours."),
     "work": ("", "Earn 20 Cowoncy every five minutes."),
@@ -64,6 +64,8 @@ def help_card(user, topic):
     for title, commands in GROUPS.items():
         chips = " ".join(f"`{cmd}`" for cmd in commands.split())
         result["embed"].add_field(name=title, value=chips, inline=False)
+    if OWNER_ID and user.id == OWNER_ID:
+        result["embed"].add_field(name="🔑 Owner", value="`owner add` `owner give` `owner cash` · Try `owo owner`", inline=False)
     return result
 
 
@@ -73,13 +75,25 @@ async def answer(guild,user,line):
     key = ALIASES.get(head, head)
     command = " ".join(parts)
     name = discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name))
-    if command in ("owner", "owner status"):
+    if key == "owner":
         if not OWNER_ID or not await bot.is_owner(user):
             text = "Only the configured bot owner can use this command."
-        elif command == "owner":
-            text = "Owner verified. Use `owo owner status` to check the bot."
-        else:
+        elif command == "owner status":
             text = f"Connected to {len(bot.guilds)} servers · Prefix commands {'on' if intents.message_content else 'off'}"
+        elif len(parts)==3 and parts[1]=="add":
+            text = await asyncio.to_thread(run, guild.id, user.id,
+                f"grant <@{user.id}> {parts[2]}", DATABASE, owner_id=OWNER_ID)
+        elif len(parts)==4 and parts[1] in ("give", "add"):
+            text = await asyncio.to_thread(run, guild.id, user.id,
+                f"grant {parts[2]} {parts[3]}", DATABASE, owner_id=OWNER_ID)
+        elif parts[1:2]==["cash"] and len(parts)<=3:
+            return await answer(guild, user, " ".join(parts[1:]))
+        else:
+            text = ("Owner verified. Grants create Cowoncy in this server.\n"
+                    "`owo owner add 10000` · Credit yourself\n"
+                    "`owo owner give @player 10000` · Credit a player\n"
+                    "`owo owner cash @player` · Check balance\n"
+                    "`owo owner status` · Check bot")
         return card(user, "🔑  Owner", text)
     if key == "help":
         return help_card(user, " ".join(parts[1:]))
@@ -89,9 +103,11 @@ async def answer(guild,user,line):
         latency = bot.latency
         return {"content": f"🏓 | **Pong!** {latency*1000:.0f} ms" if math.isfinite(latency) else "🏓 | Connecting…"}
     text = await asyncio.to_thread(run, guild.id, user.id, " ".join([key, *parts[1:]]), DATABASE)
-    if key == "cash":
+    if key == "cash" and len(parts)==1:
         amount = int(text.split("·")[-1].split()[0])
         return {"content": f"💶 | **{name}**, you currently have **__{amount:,}__ cowoncy!**"}
+    if key == "cash":
+        return {"content": f"💶 | {text}"}
     titles = {"zoo":"🌱 Zoo", "shop":"🛍️ Shop", "inventory":"🎒 Inventory",
               "profile":"🎭 Profile", "leaderboard":"🏅 Server rankings", "team":"🐾 Team"}
     if key in titles:

@@ -19,7 +19,7 @@ def play(p, players, cmd, args, target):
     cooldown = dict(daily=86400, work=300, hunt=15, battle=60, pray=43200).get(cmd)
     if cooldown and p['timers'].get(cmd,0)>now:
         return f"Try again <t:{p['timers'][cmd]}:R>."
-    if cmd in ('give','pray','battle'):
+    if cmd in ('pray','battle'):
         if not target or target not in players or players[target] is p:
             return 'Mention another player who has started in this server.'
         other = players[target]
@@ -58,10 +58,13 @@ def play(p, players, cmd, args, target):
         pets[name]-=1
         return earn(5*animals[name])
     elif cmd == 'give':
+        if not target: return 'Use `owo give @player amount` with a Discord mention.'
+        if players.get(target) is p: return 'You cannot transfer Cowoncy to yourself.'
         if len(args)!=2 or not re.fullmatch('[1-9][0-9]{0,8}',args[1]): return 'Use give @player amount.'
         amount=int(args[1])
         if amount>p['coins']: return 'Insufficient Cowoncy.'
         p['coins']-=amount
+        other = players.setdefault(target, fresh())
         other['coins']+=amount
         return f'Transferred {amount} Cowoncy to <@{target}>.'
     elif cmd == 'pray':
@@ -76,7 +79,7 @@ def play(p, players, cmd, args, target):
     p['timers'][cmd]=now+cooldown
     return result
 
-def run(server,user,line,path='trail.db'):
+def run(server,user,line,path='trail.db', *, owner_id=None):
     db=sqlite3.connect(path)
     try:
         with db:
@@ -87,7 +90,23 @@ def run(server,user,line,path='trail.db'):
             p=players.setdefault(str(user),fresh())
             cmd,*args=(line.lower().split() or ['help'])
             match=re.fullmatch(r'<@!?(\d+)>',args[0]) if args else None
-            message=play(p,players,cmd,args,match.group(1) if match else None)
+            target = match.group(1) if match else None
+            if cmd == 'grant':
+                if not owner_id or user != owner_id:
+                    return 'Only the configured bot owner can grant Cowoncy.'
+                if not target or len(args)!=2 or not re.fullmatch('[1-9][0-9]{0,8}', args[1]):
+                    return 'Use `owo owner give @player 10000` with a positive whole amount.'
+                amount = int(args[1])
+                recipient = players.setdefault(target, fresh())
+                recipient['coins'] += amount
+                message = f"Added **{amount:,} Cowoncy** to <@{target}>. Balance **{recipient['coins']:,}**."
+            elif cmd == 'cash' and args:
+                if not target or len(args)!=1:
+                    return 'Use `owo cash @player` with a Discord mention.'
+                balance = players.get(target, {}).get('coins', 0)
+                return f"<@{target}> has **__{balance:,}__ cowoncy** in this server."
+            else:
+                message=play(p,players,cmd,args,target)
             db.execute('INSERT OR REPLACE INTO worlds VALUES (?,?)',(str(server),json.dumps(players)))
             return message
     finally:
