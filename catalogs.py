@@ -117,3 +117,27 @@ def archive(query):
         if out:
             return out
     return []
+
+
+def jamendo_url(url):
+    return re.fullmatch(r'https://mp3[dl]\.jamendo\.com/(?:download|stream)/track/[0-9]+/mp3[12]?',url)
+
+
+def jamendo(query):
+    data = get_json('https://api.openverse.org/v1/audio/', {
+        'q': query, 'source': 'jamendo', 'license': 'by,by-sa,cc0', 'page_size': 15})
+    tracks = []
+    for row in data.get('results', []):
+        title = clean(row.get('title') or '')
+        artist = clean(row.get('creator') or '')
+        url = row.get('url') or ''
+        license_url = (row.get('license_url') or '').replace('http://','https://')
+        if (not jamendo_url(url) or row.get('mature') or
+                not 0 < (row.get('duration') or 0) <= 600000 or
+                not matches(query,title+' '+artist) or
+                not re.fullmatch(r'https://creativecommons.org/(publicdomain/zero|licenses/by(-sa)?)/[1-4]\.0/?',license_url)):
+            continue
+        track_id = url.split('/')[-2]
+        credit = f'<https://www.jamendo.com/track/{track_id}> · <{license_url}>'
+        tracks.append(Recording(title,artist,'Jamendo via Openverse',url,'mp3',credit))
+    return tracks

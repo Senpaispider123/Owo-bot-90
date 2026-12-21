@@ -154,6 +154,7 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         rec=v.catalogs.Recording('Test Song','Someone','Wikimedia Commons',
             'https://upload.wikimedia.org/wikipedia/commons/test.ogg','ogg','CC0')
         with patch.object(v,'search_audius',return_value=v.Track('A','audius','ABC')), \
+             patch.object(v.catalogs,'jamendo',return_value=[]), \
              patch.object(v.catalogs,'commons',return_value=[rec]), \
              patch.object(v.catalogs,'archive',side_effect=TimeoutError), \
              patch.object(v,'start_stream',side_effect=[OSError(), 'playing']):
@@ -189,3 +190,17 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fetch.call_count,3)
             self.assertIn('query=Dollar&',fetch.call_args_list[1].args[0].full_url)
             self.assertIn('query=G+Khan&',fetch.call_args_list[2].args[0].full_url)
+
+    async def test_jamendo_voice(self):
+        from unittest.mock import patch
+        row=dict(title='Blue Sky',creator='Test Artist',duration=215000,
+                 url='https://mp3d.jamendo.com/download/track/1214935/mp32',
+                 license_url='https://creativecommons.org/licenses/by/4.0/')
+        rows=[row|change for change in [dict(duration=601000),dict(mature=True),
+              dict(url='https://example.com/song.mp3'),dict(license_url=''),dict(title='Wrong'),{}]]
+        with patch.object(v.catalogs,'get_json',return_value={'results':rows}), patch.object(v,'start_stream',return_value='audio') as start:
+            track=v.search_song('jamendo: Blue Sky by Test Artist',None)
+            self.assertFalse(track.alternatives)
+            self.assertIn('1214935',track.data.credit)
+            self.assertEqual(await v.prepare(track,70),'audio')
+            start.assert_called_once_with(track.data,70)

@@ -41,7 +41,7 @@ GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "Sources · Audius, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
+         "Sources · Audius, Jamendo, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
 def tone(name):
@@ -166,7 +166,7 @@ def catalog_track(recording, channel):
 def search_song(query, channel):
     source, sep, rest = query.partition(':')
     source = source.strip().lower()
-    if sep and source in ('audius','wiki','archive'):
+    if sep and source in ('audius','wiki','archive','jamendo'):
         query = rest.strip()
     else:
         source = 'auto'
@@ -175,6 +175,7 @@ def search_song(query, channel):
     if not catalogs.words(query):
         return None
     providers = {'audius':lambda:search_audius(original,channel),
+                 'jamendo':lambda:[catalog_track(r,channel) for r in catalogs.jamendo(query)],
                  'wiki':lambda:[catalog_track(r,channel) for r in catalogs.commons(query)],
                  'archive':lambda:[catalog_track(r,channel) for r in catalogs.archive(query)]}
     jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}
@@ -208,7 +209,7 @@ def search_song(query, channel):
     first = options[0]
     other = [t for t in options[1:] if t.fmt!=first.fmt or
              (t.fmt=='catalog' and t.data.provider!=first.data.provider)]
-    first.alternatives = (other+[t for t in options[1:] if t not in other])[:2]
+    first.alternatives = (other+[t for t in options[1:] if t not in other])[:3]
     return first
 
 
@@ -217,7 +218,7 @@ class Stream:
     def __init__(self, track_id):
         if isinstance(track_id,catalogs.Recording):
             url, self.fmt = track_id.url, track_id.fmt
-            if not url.startswith(('https://upload.wikimedia.org/wikipedia/commons/','https://archive.org/download/')) or self.fmt not in ('ogg','mp3','wav','flac'):
+            if not (catalogs.jamendo_url(url) or url.startswith(('https://upload.wikimedia.org/wikipedia/commons/','https://archive.org/download/'))) or self.fmt not in ('ogg','mp3','wav','flac'):
                 raise ValueError("Unexpected catalog address or format")
         else:
             if not re.fullmatch('[A-Za-z0-9_-]{1,48}',track_id):
