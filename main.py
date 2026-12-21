@@ -1,3 +1,4 @@
+import math
 import os, asyncio, discord
 from discord.ext import commands
 from game import run
@@ -16,8 +17,62 @@ bot=Trail(owner_id=OWNER_ID, command_prefix='owo ', intents=intents, help_comman
 
 DATABASE = os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".", "trail.db")
 
+BLUE = 0x82BDEA
+GROUPS = {
+    "🏅 Rankings": "top my leaderboard",
+    "💰 Economy": "cash cowoncy give daily work shop buy",
+    "🌱 Animals": "zoo hunt sell battle inv team inventory",
+    "🎭 Social": "pray profile",
+    "🔧 Utility": "help ping",
+}
+ALIASES = {"cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
+GUIDE = {
+    "leaderboard": ("", "See the top 10 players by XP in this server."),
+    "cash": ("", "Check your Cowoncy balance."),
+    "give": ("@player 20", "Send Cowoncy to a player in this server."),
+    "daily": ("", "Collect 100 Cowoncy every 24 hours."),
+    "work": ("", "Earn 20 Cowoncy every five minutes."),
+    "shop": ("", "Browse gear and prices."),
+    "buy": ("compass", "Buy and equip a compass, shield or crown."),
+    "zoo": ("", "See your animals and their base power."),
+    "hunt": ("", "Find a companion and earn XP every 15 seconds."),
+    "sell": ("fox", "Sell one duplicate animal. Your last one stays with you."),
+    "battle": ("@player", "Compare companions and gain 5 XP. Both players need a pet."),
+    "inventory": ("", "Check your equipped gear."),
+    "team": ("fox", "Choose a pet from your zoo. Omit the name to see your current pet."),
+    "pray": ("@player", "Give another player one reputation every 12 hours."),
+    "profile": ("", "Check level, XP, wins, reputation and species collected."),
+    "help": ("hunt", "Look up a command or use `owo help` for the full list."),
+    "ping": ("", "Check the bot’s Discord connection latency."),
+}
+
+
+def card(user, title, body):
+    embed = discord.Embed(description=body, color=BLUE)
+    embed.set_author(name=title, icon_url=str(user.display_avatar.url))
+    return {"embed": embed}
+
+
+def help_card(user, topic):
+    key = ALIASES.get(topic, topic)
+    if key in GUIDE:
+        args, detail = GUIDE[key]
+        example = f"owo {topic} {args}".strip()
+        return card(user, f"📖  {topic}", f"{detail}\n\n**Example**  `{example}`")
+    intro = "Choose a command below." if not topic else "I don’t recognize that command."
+    result = card(user, "Command List", intro + "\nTry `owo help hunt` for details or use `/owo`.")
+    for title, commands in GROUPS.items():
+        chips = " ".join(f"`{cmd}`" for cmd in commands.split())
+        result["embed"].add_field(name=title, value=chips, inline=False)
+    return result
+
+
 async def answer(guild,user,line):
-    command = line.strip().casefold()
+    parts = line.casefold().split()
+    head = parts[0] if parts else "help"
+    key = ALIASES.get(head, head)
+    command = " ".join(parts)
+    name = discord.utils.escape_markdown(discord.utils.escape_mentions(user.display_name))
     if command in ("owner", "owner status"):
         if not OWNER_ID or not await bot.is_owner(user):
             text = "Only the configured bot owner can use this command."
@@ -25,21 +80,39 @@ async def answer(guild,user,line):
             text = "Owner verified. Use `owo owner status` to check the bot."
         else:
             text = f"Connected to {len(bot.guilds)} servers · Prefix commands {'on' if intents.message_content else 'off'}"
-    else:
-        text=await asyncio.to_thread(run,guild.id,user.id,line,DATABASE)
-    return discord.Embed(title='🌿 OwO', description=text, color=0x207F66).set_footer(text=user.display_name)
+        return card(user, "🔑  Owner", text)
+    if key == "help":
+        return help_card(user, " ".join(parts[1:]))
+    if key not in GUIDE:
+        return help_card(user, head)
+    if key == "ping":
+        latency = bot.latency
+        return {"content": f"🏓 | **Pong!** {latency*1000:.0f} ms" if math.isfinite(latency) else "🏓 | Connecting…"}
+    text = await asyncio.to_thread(run, guild.id, user.id, " ".join([key, *parts[1:]]), DATABASE)
+    if key == "cash":
+        amount = int(text.split("·")[-1].split()[0])
+        return {"content": f"💶 | **{name}**, you currently have **__{amount:,}__ cowoncy!**"}
+    titles = {"zoo":"🌱 Zoo", "shop":"🛍️ Shop", "inventory":"🎒 Inventory",
+              "profile":"🎭 Profile", "leaderboard":"🏅 Server rankings", "team":"🐾 Team"}
+    if key in titles:
+        return card(user, titles[key], text)
+    icon = {"hunt":"🐾", "battle":"⚔️", "pray":"✨"}.get(key,"💶")
+    if text.startswith("Try again"):
+        icon = "⏳"
+    return {"content": f"{icon} | **{name}** · {text}"}
+
 
 @bot.tree.command(name='owo',description='Enter a command such as hunt, daily, team fox or help')
 async def trail(interaction:discord.Interaction, command:str='help'):
     if not interaction.guild:
         return await interaction.response.send_message('Play in a server.')
     await interaction.response.defer()
-    await interaction.followup.send(embed=await answer(interaction.guild,interaction.user,command))
+    await interaction.followup.send(**await answer(interaction.guild,interaction.user,command))
 
 @bot.event
 async def on_message(message):
     if message.guild and not message.author.bot and message.content.lower().startswith('owo '):
-        await message.channel.send(embed=await answer(message.guild,message.author,message.content[4:]))
+        await message.channel.send(**await answer(message.guild,message.author,message.content[4:]))
 
 @bot.event
 async def on_ready():
