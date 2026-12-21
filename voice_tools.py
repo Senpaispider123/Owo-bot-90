@@ -1,6 +1,7 @@
 """One playback queue per Discord server. No incoming voice is recorded."""
 import asyncio
 import json
+from importlib.metadata import version
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 import os
@@ -128,6 +129,7 @@ def choose_song(items, query, channel):
 
 
 def search_song(query, channel):
+    query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
     params = urlencode({'query':query,'limit':5})
     request = Request(API+'tracks/search?'+params, headers={'User-Agent':AGENT})
     with urlopen(request,timeout=15) as response:
@@ -288,6 +290,7 @@ async def advance(guild, room):
                 if item.channel:
                     await item.channel.send("Voice setup is still pending. Use `owo leave` then `owo soundcheck`.")
                 return
+            print("Voice session ready",flush=True)
             audio = CheckedAudio(await prepare(item,room.volume))
             room.current = item
 
@@ -379,6 +382,7 @@ async def youtube_result(query):
 
 def install(bot, store):
     rooms = {}
+    print("Voice library",version("davey"),flush=True)
     print("Audio tools",bool(shutil.which('ffmpeg')),bool(shutil.which('espeak-ng')),
           discord.voice_client.has_nacl,discord.voice_client.has_dave,flush=True)
 
@@ -447,7 +451,8 @@ def install(bot, store):
                 except (OSError,HTTPException,ValueError,KeyError,TypeError):
                     return "Audius couldn't complete the search. Try again shortly."
                 if not track:
-                    return "No streamable Audius match under 10 minutes. Try the title and artist."
+                    return (f"No streamable Audius match up to 10 minutes. "
+                            f"[Search YouTube]({youtube_search(arg)}) to listen outside voice.")
                 if not user.voice or user.voice.channel != target:
                     return "Join the same voice channel to start playback."
             if not vc:
