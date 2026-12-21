@@ -1,5 +1,6 @@
 import math, re
 import community
+import voice_tools
 import os, asyncio, discord
 from discord.ext import commands
 from game import run
@@ -90,7 +91,7 @@ def help_card(user, topic):
         result["embed"].add_field(name=title, value=chips, inline=False)
     if is_owner(user):
         result["embed"].add_field(name="🔑 Owner", value="`/owner add` `/owner give` `/owner cash` `/give` `/cash`", inline=False)
-    result["embed"].set_footer(text="Server tools · /features    •    Level card · /rank")
+    result["embed"].set_footer(text="Server tools · /features    •    Level card · /rank    •    Music · /voice")
     return result
 
 
@@ -280,6 +281,7 @@ async def pray(interaction: discord.Interaction, player: discord.Member = None):
     await trail.callback(interaction, command)
 
 
+voice_handler = None
 community_handler = None
 
 
@@ -287,6 +289,8 @@ community_handler = None
 async def on_message(message):
     if message.guild and not message.author.bot and message.content.strip().casefold() == "balance":
         return await message.channel.send(**await answer(message.guild,message.author,"cash"))
+    if voice_handler and await voice_handler(message):
+        return
     if community_handler and await community_handler(message):
         return
     if message.guild and not message.author.bot and message.content.lower().startswith('owo '):
@@ -298,7 +302,9 @@ async def on_ready():
 
 if __name__=='__main__':
     if not os.getenv('DISCORD_TOKEN'): raise SystemExit('Add DISCORD_TOKEN in Secrets first.')
+    settings = community.Store(os.path.join(os.path.dirname(DATABASE), "community.db"))
+    voice_handler = voice_tools.install(bot, settings)
     community_handler = community.install(
-        bot, community.Store(os.path.join(os.path.dirname(DATABASE), 'community.db')),
-        DATABASE, run, set(GUIDE) | set(ALIASES) | {'owner','grant','rank-xp','chat-xp'})
+        bot, settings,
+        DATABASE, run, set(GUIDE) | set(ALIASES) | voice_tools.COMMANDS | {'owner','grant','rank-xp','chat-xp'})
     bot.run(os.environ['DISCORD_TOKEN'])

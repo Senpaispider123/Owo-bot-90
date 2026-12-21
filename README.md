@@ -26,3 +26,13 @@ Run `/features` for the menu and `/setup status` for the current server. Setting
 | `/ban`, `/kick`, `/timeout`, `/purge` | Require the corresponding moderator permission. Purge skips pinned messages. Moderation respects role hierarchy. |
 
 To disable a channel feature, run its setup without a channel. Omit staff to disable new tickets. Chat XP uses enabled=false. Prefix and auto replies require Message Content Intent. Grant View Channel, Send Messages, Embed Links and Read Message History where needed. Add Manage Channels and Manage Roles for tickets, Add Reactions for giveaways and badge panels, Manage Roles for badges, and the relevant moderation permissions only if used. Keep admin permissions off. Only run one bot client for this Discord application. Setup syncs the global commands defined here.
+
+## Voice and music
+
+Join a standard voice channel and try `/sound chime` or `owo sound win`. Allow View Channel, Connect and Speak for the bot. It connects self-deafened. Give it Send Messages in the text channel for prefix replies. Hosting must support outbound Discord voice UDP. Install FFmpeg, libopus and espeak-ng in the runtime. On Railway with Railpack set RAILPACK_DEPLOY_APT_PACKAGES to `ffmpeg libopus0 espeak-ng`.
+
+- `/play` takes an attachment. With `owo play`, attach the file to the same message. MP3, WAV, OGG, Opus and FLAC are supported up to 12 MiB and 10 minutes each. Use audio you have permission to share.
+- Use `/join`, `/leave`, `/queue`, `/skip`, `/pause`, `/resume`, `/volume` (0–100) and `/stop`. Stop clears all pending tracks. The queue holds up to ten waiting items. Queue and volume reset on restart.
+- `/sound` includes chime, laser, win, sad, pop and drum. `/tts` reads up to 180 characters aloud with local speech synthesis. Everyone listening can hear it.
+- `/voicewelcome on` requires Manage Server. When the bot is already in a channel and idle it greets a new arrival, at most once every 12 seconds. Default off. The bot leaves when alone or idle for five minutes.
+- All these commands also work with the `owo` prefix. See `/voice` for help.

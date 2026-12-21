@@ -1,0 +1,395 @@
+"""One playback queue per Discord server. No incoming voice is recorded."""
+import asyncio
+import io
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import wave
+from array import array
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Literal
+
+import discord
+from discord import app_commands as app
+from discord.ext import tasks
+
+SOUNDS = {
+    "chime": (659, 988, 1319),
+    "laser": (1400, 1000, 710, 480, 280, 160),
+    "win": (523, 659, 784, 1047, 1319),
+    "sad": (392, 370, 349, 330),
+    "pop": (310, 760),
+    "drum": (130, 92, 74, 65),
+}
+FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
+COMMANDS = set("join leave play pause resume stop skip volume queue sound tts voicewelcome voice".split())
+GUIDE = ("🎵 **Voice controls** · Join a voice channel first.\n"
+         "`owo play` + audio attachment · `owo queue` · `owo skip`\n"
+         "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
+         "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
+         "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
+         "**Managers** · `owo voicewelcome on` or `off`\n"
+         "Slash commands work too. Use `/play` to upload music.")
+
+
+def tone(name):
+    output = io.BytesIO()
+    with wave.open(output, 'wb') as w:
+        w.setparams((1,2,24000,0,'NONE',''))
+        for hz in SOUNDS[name]:
+            frames = 1152 if name in ('laser','pop','drum') else 3840
+            samples = array('h',(int(12500 * math.sin(math.tau*hz*n/24000)
+                        * min(1,n/100) * (1-n/frames)**1.5) for n in range(frames)))
+            w.writeframes(samples.tobytes())
+    return output.getvalue()
+
+
+def speech(text):
+    # Keep user text out of shell arguments and filter expressions.
+    if shutil.which("espeak-ng"):
+        return subprocess.run(["espeak-ng","--stdin","--stdout","-s","155"],
+                              input=text.encode(),capture_output=True,check=True,timeout=8).stdout
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(text.encode())
+        f.flush()
+        return subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",
+            f"flite=textfile={f.name}:voice=slt","-t","25","-f","wav","pipe:1"],
+            capture_output=True,check=True,timeout=8).stdout
+
+
+class AudioPipe(discord.FFmpegPCMAudio):
+    def cleanup(self):
+        # discord.py 2.7 drops its reference to stdout on normal EOF.
+        output = getattr(self, "_stdout", None)
+        try:
+            super().cleanup()
+        finally:
+            if output:
+                output.close()
+
+
+def source(data, fmt, volume):
+    pcm = AudioPipe(io.BytesIO(data),pipe=True,
+        before_options=f"-nostdin -protocol_whitelist pipe,fd -f {fmt} -threads 1",
+        options="-loglevel error -vn -sn -dn -t 600")
+    return discord.PCMVolumeTransformer(pcm,volume=volume/100)
+
+
+@dataclass
+class Track:
+    label: str
+    fmt: str
+    data: object
+    channel: object = None
+
+
+@dataclass
+class Room:
+    pending: deque = field(default_factory=deque)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    current: object = None
+    volume: int = 45
+    idle: float = field(default_factory=time.monotonic)
+    last_welcome: float = -100
+    last_request: float = -100
+
+
+async def prepare(track, volume):
+    if track.fmt == 'speech':
+        data = await asyncio.to_thread(speech, track.data)
+        fmt = 'wav'
+    elif track.fmt == 'tone':
+        data = await asyncio.to_thread(tone, track.data)
+        fmt = 'wav'
+    else:
+        data = await asyncio.wait_for(track.data.read(), 20)
+        fmt = track.fmt
+    return source(data,fmt,volume)
+
+
+async def advance(guild, room):
+    # Caller holds the room lock. Ignore stale callbacks after stop or leave.
+    vc = guild.voice_client
+    loop = asyncio.get_running_loop()
+    while room.pending and not room.current and vc and vc.is_connected():
+        item = room.pending.popleft()
+        audio = None
+        try:
+            audio = await prepare(item,room.volume)
+            room.current = item
+
+            def finished(error, track=item):
+                if not loop.is_closed():
+                    asyncio.run_coroutine_threadsafe(complete(guild,room,track,error),loop)
+
+            vc.play(audio,after=finished)
+            return
+        except Exception as exc:
+            room.current = None
+            if audio:
+                audio.cleanup()
+            await failed(item,exc)
+    room.idle = time.monotonic()
+
+
+async def failed(track, error):
+    print("Voice playback error",type(error).__name__,flush=True)
+    if track.channel:
+        try:
+            await track.channel.send("I couldn't play that audio. Check the file format or try a shorter clip.")
+        except discord.HTTPException:
+            pass
+
+
+async def complete(guild, room, track, error):
+    async with room.lock:
+        if room.current is not track:
+            return
+        room.current = None
+        if error:
+            await failed(track,error)
+        await advance(guild,room)
+
+
+def make_track(action, arg, attachment, channel):
+    if action == 'play':
+        if not attachment:
+            raise ValueError("Attach an MP3, WAV, OGG, Opus or FLAC file to `owo play` or `/play`.")
+        fmt = FORMATS.get(attachment.filename.rsplit('.',1)[-1].lower())
+        if not fmt or not 0 < attachment.size <= 12*1024*1024:
+            raise ValueError("Use MP3, WAV, OGG, Opus or FLAC up to 12 MiB.")
+        label = discord.utils.escape_markdown(discord.utils.escape_mentions(attachment.filename[:60]))
+        return Track(label,fmt,attachment,channel)
+    if action == 'tts':
+        if not 1 <= len(arg.strip()) <= 180:
+            raise ValueError("Use `owo tts Hello everyone` with 1–180 characters.")
+        return Track("Spoken message","speech",arg,channel)
+    if action == 'sound':
+        if arg.lower() not in SOUNDS:
+            raise ValueError("Choose a sound · " + " · ".join(SOUNDS))
+        return Track(arg.lower(),"tone",arg.lower(),channel)
+
+
+def install(bot, store):
+    rooms = {}
+    print("Audio tools",bool(shutil.which('ffmpeg')),bool(shutil.which('espeak-ng')),
+          discord.voice_client.has_nacl,discord.voice_client.has_dave,flush=True)
+
+    async def verify_audio():
+        try:
+            def check():
+                encoder = discord.opus.Encoder()
+                for data in (tone("chime"),speech("Ready")):
+                    audio = source(data,"wav",45)
+                    try:
+                        frame = audio.read()
+                        if not frame or not encoder.encode(frame,960):
+                            raise RuntimeError("Missing audio")
+                        while audio.read():
+                            pass
+                    finally:
+                        audio.cleanup()
+            await asyncio.wait_for(asyncio.to_thread(check),20)
+            print("Voice audio check passed",flush=True)
+        except Exception as exc:
+            print("Voice audio check failed",type(exc).__name__,flush=True)
+
+    async def control(user, channel, action, arg='', attachment=None):
+        guild = user.guild
+        if action == 'voice':
+            return GUIDE
+        if action == 'voicewelcome':
+            if not user.guild_permissions.manage_guild:
+                return "Manage Server is required to change voice welcomes."
+            if arg.lower() not in ('on','off'):
+                return "Use `owo voicewelcome on` or `owo voicewelcome off`."
+            store.put(guild.id,'voicewelcome',arg.lower()=='on')
+            return f"Voice welcomes are **{arg.lower()}** for the bot’s current voice channel."
+        if action == 'sound' and not arg:
+            return "🎛️ Try `owo sound win` · " + " · ".join(SOUNDS)
+        track = make_track(action,arg,attachment,channel)
+        room = rooms.setdefault(guild.id, Room())
+        async with room.lock:
+            target = user.voice and user.voice.channel
+            if not isinstance(target,discord.VoiceChannel):
+                return "Join a regular voice channel first."
+            vc = guild.voice_client
+            if vc and vc.channel != target:
+                return "Join my current voice channel to use playback controls."
+            if track or action=='join':
+                perms = target.permissions_for(guild.me)
+                if not (perms.view_channel and perms.connect and perms.speak):
+                    return "I need View Channel, Connect and Speak in that voice channel."
+                if not target.permissions_for(user).speak or user.voice.mute:
+                    return "You need permission to speak in this channel."
+            if not vc:
+                if not track and action!='join':
+                    return "I'm not in voice. Use `owo join` or `owo play`."
+                room.pending.clear()
+                room.current = None
+                vc = await target.connect(timeout=18,reconnect=False,self_deaf=True)
+                room.idle = time.monotonic()
+            if action=='join':
+                return f"🔊 Connected to {target.mention}. Try `owo voice`."
+            if action in ('stop','leave'):
+                room.pending.clear()
+                room.current = None
+                room.idle = time.monotonic()
+                vc.stop()
+                if action=='leave':
+                    await vc.disconnect(force=True)
+                    return "Disconnected from voice."
+                return "⏹️ Playback stopped and queue cleared."
+            if not vc.is_connected():
+                return "Voice is reconnecting. Try `owo leave` and `owo join`."
+            if action=='queue':
+                rows = [f"**Now** · {room.current.label}"] if room.current else []
+                rows.extend(f"{n}. {t.label}" for n,t in enumerate(room.pending,1))
+                return '\n'.join(rows) or "The queue is empty."
+            if action=='volume':
+                if not arg:
+                    return f"Volume · {room.volume}%"
+                if not re.fullmatch(r'[0-9]{1,3}',arg) or int(arg)>100:
+                    return "Use a volume from 0 to 100."
+                room.volume = int(arg)
+                if vc.source:
+                    vc.source.volume = room.volume/100
+                return f"🔊 Volume · {room.volume}%"
+            if action=='pause' and vc.is_playing():
+                vc.pause()
+                return "⏸️ Paused."
+            if action=='resume' and vc.is_paused():
+                vc.resume()
+                return "▶️ Resumed."
+            if action=='skip' and room.current:
+                vc.stop()
+                return "⏭️ Skipped."
+            if not track:
+                return "Nothing to do. Check `owo queue`."
+            if len(room.pending)>=10:
+                return "The queue is full. Wait for a track to finish."
+            if time.monotonic()-room.last_request < 2:
+                return "Wait two seconds before adding another clip."
+            room.last_request = time.monotonic()
+            room.pending.append(track)
+            if room.current:
+                return f"Queued **{track.label}** · #{len(room.pending)}"
+            await advance(guild,room)
+            return f"🎵 Playing **{track.label}**" if room.current else "Playback couldn’t start."
+
+    async def request(*args):
+        try:
+            return await control(*args)
+        except ValueError as exc:
+            return str(exc)
+        except Exception as exc:
+            print('Voice request error',type(exc).__name__,flush=True)
+            return "Voice connection failed. Check Connect and Speak permissions, then try again."
+
+    async def prefix(message):
+        if not message.guild or message.author.bot or message.webhook_id:
+            return False
+        parts = message.content.strip().split(maxsplit=2)
+        if len(parts)<2 or parts[0].lower()!='owo' or parts[1].lower() not in COMMANDS:
+            return False
+        text = await request(message.author,message.channel,parts[1].lower(),
+                             parts[2] if len(parts)>2 else '',next(iter(message.attachments),None))
+        await message.channel.send(text,allowed_mentions=discord.AllowedMentions.none())
+        return True
+
+    async def slash(i,action,arg='',attachment=None):
+        await i.response.defer(ephemeral=True)
+        result = await request(i.user,i.channel,action,arg,attachment)
+        await i.followup.send(result,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    def simple(name,description):
+        @bot.tree.command(name=name,description=description)
+        @app.guild_only()
+        async def command(i: discord.Interaction):
+            await slash(i,name)
+
+    for name,desc in {
+        'voice':'Show the music and soundboard guide','join':'Join your current voice channel',
+        'leave':'Leave voice and clear the queue','skip':'Skip the current track',
+        'pause':'Pause playback','resume':'Resume playback','stop':'Stop and clear the queue',
+        'queue':'Show the current track and upcoming audio',
+    }.items():
+        simple(name,desc)
+
+    @bot.tree.command(name='play',description='Play or queue an uploaded audio file · up to 12 MiB and 10 minutes')
+    @app.guild_only()
+    async def play(i: discord.Interaction, audio: discord.Attachment):
+        await slash(i,'play',attachment=audio)
+
+    @bot.tree.command(name='sound',description='Play a built-in sound effect')
+    @app.guild_only()
+    async def sound(i: discord.Interaction, effect: Literal['chime','laser','win','sad','pop','drum']):
+        await slash(i,'sound',effect)
+
+    @bot.tree.command(name='tts',description='Read a short message aloud in your voice channel')
+    @app.guild_only()
+    async def tts(i: discord.Interaction, text: app.Range[str,1,180]):
+        await slash(i,'tts',text)
+
+    @bot.tree.command(name='volume',description='Set playback volume for this server')
+    @app.guild_only()
+    async def volume(i: discord.Interaction, percent: app.Range[int,0,100]):
+        await slash(i,'volume',str(percent))
+
+    @bot.tree.command(name='voicewelcome',description='Greet members joining the bot’s active voice channel')
+    @app.guild_only()
+    @app.default_permissions(manage_guild=True)
+    @app.checks.has_permissions(manage_guild=True)
+    async def welcome(i: discord.Interaction, mode: Literal['on','off']):
+        await slash(i,'voicewelcome',mode)
+
+    @bot.listen()
+    async def on_voice_state_update(member,before,after):
+        guild = member.guild
+        room = rooms.get(guild.id)
+        if not room or before.channel == after.channel:
+            return
+        if member.id==bot.user.id and not after.channel:
+            if guild.voice_client is None or not guild.voice_client.is_connected():
+                room.pending.clear()
+                room.current = None
+            return
+        if member.bot or not after.channel or not guild.voice_client or guild.voice_client.channel!=after.channel:
+            return
+        if not store.get(guild.id,'voicewelcome'):
+            return
+        async with room.lock:
+            if room.current or time.monotonic()-room.last_welcome<12:
+                return
+            room.last_welcome = time.monotonic()
+            name = re.sub('[^a-zA-Z0-9 ]','',member.display_name).strip()[:24]
+            room.pending.append(Track('Voice welcome','speech','Welcome '+(name or 'friend')))
+            await advance(guild,room)
+
+    @tasks.loop(seconds=30)
+    async def idle_check():
+        for vc in list(bot.voice_clients):
+            room = rooms.get(vc.guild.id)
+            if not room or room.lock.locked():
+                continue
+            async with room.lock:
+                alone = vc.channel and not any(uid!=bot.user.id for uid in vc.channel.voice_states)
+                if alone or (not room.current and time.monotonic()-room.idle>300):
+                    room.pending.clear()
+                    room.current = None
+                    try:
+                        await vc.disconnect(force=True)
+                    except discord.DiscordException:
+                        pass
+
+    @bot.listen()
+    async def on_ready():
+        if not idle_check.is_running():
+            idle_check.start()
+            await verify_audio()
+
+    return prefix
