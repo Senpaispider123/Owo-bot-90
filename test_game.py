@@ -26,7 +26,7 @@ class Tests(unittest.TestCase):
         self.assertIn('Try again',f('battle <@2>'))
         f('pray <@2>')
         self.assertIn('1 reputation',f('profile',2))
-        self.assertIn('10 XP',f('leaderboard'))
+        self.assertIn('10 XP',f('profile'))
 
     def test_pray(self):
         f = self.play
@@ -39,3 +39,15 @@ class Tests(unittest.TestCase):
         self.assertIn('Try again', f('pray', 3))
         self.assertIn('1 reputation', f('profile', 4))
         self.assertIn('0 reputation', f('profile', 3))
+
+    def test_money_ranking(self):
+        f = self.play
+        f('hunt', 1)
+        f('daily', 2)
+        f('work', 3)
+        self.assertEqual(f('leaderboard').splitlines(), [
+            '1. <@2> · 100 Cowoncy', '2. <@3> · 20 Cowoncy', '3. <@1> · 0 Cowoncy'])
+        for i in range(4, 14):
+            f('work', i)
+        self.assertEqual(len(f('leaderboard').splitlines()), 10)
+        self.assertNotIn('<@2>', f('leaderboard', 1, 11))

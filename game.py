@@ -77,8 +77,8 @@ def play(p, players, cmd, args, target):
     elif cmd == 'profile':
         return ('👑 ' if 'crown' in items else '')+f"Level {1+p['xp']//50} · {p['xp']} XP · {p['wins']} wins · {p['rep']} reputation · {len(pets)}/8 species"
     elif cmd == 'leaderboard':
-        ranks=sorted(players,key=lambda k:players[k]['xp'],reverse=True)
-        return '\n'.join(f"{i}. <@{k}> · {players[k]['xp']} XP" for i,k in enumerate(ranks[:10],1))
+        ranks=sorted(players,key=lambda k:players[k]['coins'],reverse=True)
+        return '\n'.join(f"{i}. <@{k}> · {players[k]['coins']:,} Cowoncy" for i,k in enumerate(ranks[:10],1))
     else: return 'Use /owo or owo followed by a command.\n'+usage
     p['timers'][cmd]=now+cooldown
     return result

@@ -28,7 +28,7 @@ GROUPS = {
 }
 ALIASES = {"cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
 GUIDE = {
-    "leaderboard": ("", "See the top 10 players by XP in this server."),
+    "leaderboard": ("", "See the top 10 players by Cowoncy balance in this server."),
     "cash": ("", "Check your balance or use `owo cash @player` to check another player."),
     "give": ("@player 20", "Send Cowoncy to a player in this server."),
     "daily": ("", "Collect 100 Cowoncy every 24 hours."),
@@ -122,7 +122,7 @@ async def answer(guild,user,line):
     if key == "cash":
         return {"content": f"💶 | {text}"}
     titles = {"zoo":"🌱 Zoo", "shop":"🛍️ Shop", "inventory":"🎒 Inventory",
-              "profile":"🎭 Profile", "leaderboard":"🏅 Server rankings", "team":"🐾 Team"}
+              "profile":"🎭 Profile", "leaderboard":"🏅 Cowoncy · Server top 10", "team":"🐾 Team"}
     if key in titles:
         return card(user, titles[key], text)
     icon = {"hunt":"🐾", "battle":"⚔️", "pray":"✨"}.get(key,"💶")
