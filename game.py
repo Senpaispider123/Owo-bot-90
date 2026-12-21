@@ -95,7 +95,16 @@ def run(server,user,line,path='trail.db', *, owner_id=None):
             cmd,*args=(line.lower().split() or ['help'])
             match=re.fullmatch(r'<@!?(\d+)>',args[0]) if args else None
             target = match.group(1) if match else None
-            if cmd == 'grant':
+            if cmd == 'rank-xp':
+                return p['xp']
+            if cmd == 'chat-xp':
+                now = int(time.time())
+                if p['timers'].get('chat-xp',0)>now:
+                    return 0
+                p['timers']['chat-xp'] = now+60
+                p['xp'] += 5
+                message = 5
+            elif cmd == 'grant':
                 if not owner_id or user != owner_id:
                     return 'Only the configured bot owner can grant Cowoncy.'
                 if not target or len(args)!=2 or not re.fullmatch('[1-9][0-9]{0,8}', args[1]):

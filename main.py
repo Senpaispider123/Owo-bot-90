@@ -1,9 +1,21 @@
 import math
+import community
 import os, asyncio, discord
 from discord.ext import commands
 from game import run
 
+async def member_events(token):
+    # Check Discord's application flags before requesting a privileged intent.
+    async with discord.Client(intents=discord.Intents.none()) as probe:
+        await probe.login(token)
+        flags = probe.application.flags
+        return flags.gateway_guild_members or flags.gateway_guild_members_limited
+
+
 intents=discord.Intents.default()
+if __name__ == '__main__' and os.getenv('DISCORD_TOKEN'):
+    intents.members = asyncio.run(member_events(os.environ['DISCORD_TOKEN']))
+    print('Member events enabled', intents.members, flush=True)
 intents.message_content = os.getenv('ENABLE_PREFIX','1')=='1'
 
 class Trail(commands.Bot):
@@ -76,6 +88,7 @@ def help_card(user, topic):
         result["embed"].add_field(name=title, value=chips, inline=False)
     if is_owner(user):
         result["embed"].add_field(name="🔑 Owner", value="`/owner add` `/owner give` `/owner cash` `/give` `/cash`", inline=False)
+    result["embed"].set_footer(text="Server tools · /features    •    Level card · /rank")
     return result
 
 
@@ -196,8 +209,13 @@ async def pray(interaction: discord.Interaction, player: discord.Member = None):
     await trail.callback(interaction, command)
 
 
+community_handler = None
+
+
 @bot.event
 async def on_message(message):
+    if community_handler and await community_handler(message):
+        return
     if message.guild and not message.author.bot and message.content.lower().startswith('owo '):
         await message.channel.send(**await answer(message.guild,message.author,message.content[4:]))
 
@@ -207,4 +225,7 @@ async def on_ready():
 
 if __name__=='__main__':
     if not os.getenv('DISCORD_TOKEN'): raise SystemExit('Add DISCORD_TOKEN in Secrets first.')
+    community_handler = community.install(
+        bot, community.Store(os.path.join(os.path.dirname(DATABASE), 'community.db')),
+        DATABASE, run, set(GUIDE) | set(ALIASES) | {'owner','grant','rank-xp','chat-xp'})
     bot.run(os.environ['DISCORD_TOKEN'])

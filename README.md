@@ -9,3 +9,20 @@ An original companion game for small Discord servers. Each server has its own SQ
 5. Press Run or use python -m pip install -r requirements.txt then python main.py. Run python -m unittest for offline tests.
 
 Try /owo with command set to hunt, or owo hunt. Use owo help for the list. Try owo daily, owo buy compass, owo zoo, owo team fox, owo battle @friend, owo give @friend 10. Mention a player who has already played. Battles compare active companion power plus gear and level. Each 50 XP grants one level. Only duplicate companions can be sold. Cowoncy is for gameplay only.
+
+## Discord server tools
+
+Run `/features` for the menu and `/setup status` for the current server. Settings start disabled. Managers with Manage Server can configure them. Pick the options by name in Discord. Keep one running instance and persist both community.db and trail.db together.
+
+| Command | Use |
+| --- | --- |
+| `/setup welcome` and `/setup goodbye` | Choose a channel and optional text containing {user} or {server}. Enable Server Members Intent in the Developer Portal and restart the service for join and leave events. |
+| `/setup logs` | Choose a staff-only channel for bot moderation, tickets, giveaways, channel creation/deletion and available member events. Message content is not logged. |
+| `/setup tickets` | Supply a dedicated staff role. Members use `/ticket`. The requester or staff can use `/close-ticket` to retain history for staff. Administrators can see tickets. |
+| `/setup chat-xp` | Set enabled to true for 5 XP per minute of eligible chat (three or more characters outside OwO commands). Use `/rank` for level progress. The money leaderboard stays separate. |
+| `/reply` | Choose command or auto, enter a trigger and response. Use {user} and {server}. Omit response to delete. Custom commands run as `owo name` or `/run name`. List them with `/custom`. Automatic replies match a whole message ignoring case, with a five-second channel cooldown. |
+| `/reaction-role` | Select a cosmetic role with no grants or channel access, positioned below the manager and bot. React with ⭐ to add it, remove the reaction to remove it. Delete the post to retire the panel. |
+| `/giveaway` | Choose a prize and duration in minutes. Free entry by 🎉 reaction. The bot draws from non-bot reactions present when it closes the post, normally within 15 seconds of the deadline. The host distributes the prize. Delete the post to cancel. |
+| `/ban`, `/kick`, `/timeout`, `/purge` | Require the corresponding moderator permission. Purge skips pinned messages. Moderation respects role hierarchy. |
+
+To disable a channel feature, run its setup without a channel. Omit staff to disable new tickets. Chat XP uses enabled=false. Prefix and auto replies require Message Content Intent. Grant View Channel, Send Messages, Embed Links and Read Message History where needed. Add Manage Channels and Manage Roles for tickets, Add Reactions for giveaways and badge panels, Manage Roles for badges, and the relevant moderation permissions only if used. Keep admin permissions off. Only run one bot client for this Discord application. Setup syncs the global commands defined here.

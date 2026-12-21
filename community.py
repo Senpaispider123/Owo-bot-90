@@ -1,0 +1,404 @@
+"""Server tools for the OwO client. All stored keys are scoped to one guild."""
+import asyncio
+import json
+import random
+import re
+import sqlite3
+import time
+from contextlib import closing
+from datetime import timedelta
+from typing import Literal
+
+import discord
+from discord import app_commands as app
+from discord.ext import tasks
+
+BLUE = 0x82BDEA
+NO_PINGS = discord.AllowedMentions.none()
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS settings (guild INTEGER, key TEXT, value TEXT, PRIMARY KEY(guild,key))")
+
+    def get(self, guild, key, default=None):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT value FROM settings WHERE guild=? AND key=?", (guild,key)).fetchone()
+            return json.loads(row[0]) if row else default
+
+    def put(self, guild, key, value):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if value is None:
+                db.execute("DELETE FROM settings WHERE guild=? AND key=?", (guild,key))
+            else:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (guild,key,json.dumps(value)))
+
+    def entries(self, prefix):
+        with closing(sqlite3.connect(self.path)) as db:
+            return [(g,k,json.loads(v)) for g,k,v in db.execute(
+                "SELECT guild,key,value FROM settings WHERE key LIKE ?", (prefix+'%',))]
+
+
+def can_act(guild, actor, target):
+    return (actor.id != target.id and target.id not in (guild.owner_id, guild.me.id)
+            and (actor.id == guild.owner_id or actor.top_role > target.top_role)
+            and guild.me.top_role > target.top_role)
+
+
+def safe_role(role):
+    # Self-assignable badges must never confer server or channel access.
+    return (role is not None and role.is_assignable() and not role.permissions.value
+            and not any(c.overwrites_for(role).pair()[0].value for c in role.guild.channels))
+
+
+def render(template, member):
+    return template.replace('{server}', discord.utils.escape_markdown(member.guild.name)).replace(
+        '{user}', member.mention)[:1900]
+
+
+def rank_card(user, xp):
+    level, progress = divmod(xp, 50)
+    card = discord.Embed(title=f"Level {level+1}  ·  {xp:,} XP", color=BLUE,
+                         description='🟦'*(progress//5)+'⬜'*(10-progress//5)+f"\n{50-progress} XP to the next level")
+    card.set_author(name=user.display_name, icon_url=str(user.display_avatar.url))
+    return card
+
+
+def install(bot, store, game_path, run, reserved):
+    tree = bot.tree
+    locks = {}
+    cooldowns = {}
+
+    async def log(guild, text):
+        ch = guild.get_channel(store.get(guild.id,'logs',0))
+        if ch:
+            try:
+                await ch.send(text[:1900], allowed_mentions=NO_PINGS)
+            except discord.HTTPException:
+                pass
+
+    @tree.error
+    async def error(i, exc):
+        cause = getattr(exc, 'original', exc)
+        if isinstance(cause, app.MissingPermissions):
+            msg = "You need " + ", ".join(cause.missing_permissions).replace('_',' ') + " for this command."
+        elif isinstance(cause, (discord.Forbidden, app.BotMissingPermissions)):
+            msg = "Check my permissions in this channel and my role position."
+        elif isinstance(cause, discord.NotFound):
+            msg = "That member, message or channel is no longer available."
+        else:
+            print('Command error', type(cause).__name__, flush=True)
+            msg = "I couldn't complete that action. Check the target and permissions."
+        send = i.followup.send if i.response.is_done() else i.response.send_message
+        await send(msg, ephemeral=True)
+
+    @tree.command(name='features', description='Explore OwO and server tools')
+    @app.guild_only()
+    async def features(i: discord.Interaction):
+        e = discord.Embed(title='OwO  ·  Server tools', color=BLUE,
+                          description='Use `owo help` for animals, Cowoncy and the original game.')
+        for title, body in [
+            ('🌱 Progress','`/rank` · `/pray` · `/cash` · `owo top`'),
+            ('🎫 Support','`/ticket` · `/close-ticket`'),
+            ('💬 Custom replies','`/custom` · `/run` · `owo name`'),
+            ('🛡️ Moderation','`/ban` · `/kick` · `/timeout` · `/purge`'),
+            ('🎉 Community','`/giveaway` · `/reaction-role`'),
+            ('⚙️ Server managers','`/setup` for greetings, logs, tickets and chat XP.\n`/reply` for custom commands and automatic replies.')]:
+            e.add_field(name=title,value=body,inline=False)
+        await i.response.send_message(embed=e, ephemeral=True)
+
+    @tree.command(name='setup',description='Configure this server. Omit a channel to disable a channel feature.')
+    @app.guild_only()
+    @app.checks.has_permissions(manage_guild=True)
+    @app.default_permissions(manage_guild=True)
+    async def setup(i: discord.Interaction, feature: Literal['status','welcome','goodbye','logs','tickets','chat-xp'],
+                    channel: discord.TextChannel=None, message: app.Range[str,1,500]=None,
+                    staff: discord.Role=None, enabled: bool=None):
+        g = i.guild
+        if feature == 'status':
+            lines = [f"**{key}** · {'On' if store.get(g.id,key) else 'Off'}"
+                     for key in ('welcome','goodbye','logs','tickets','chat-xp')]
+            lines.append(f"**Member events** · {'Ready' if bot.intents.members else 'Enable Server Members Intent and restart'}")
+            return await i.response.send_message('\n'.join(lines),ephemeral=True)
+        if feature == 'tickets':
+            if staff and (staff.is_default() or staff.managed):
+                return await i.response.send_message("Choose a dedicated staff role.",ephemeral=True)
+            value = staff.id if staff else None
+        elif feature == 'chat-xp':
+            if enabled is None:
+                return await i.response.send_message("Set enabled to true or false.",ephemeral=True)
+            value = enabled or None
+        else:
+            if channel and (not channel.permissions_for(i.user).view_channel or not channel.permissions_for(g.me).send_messages or not channel.permissions_for(g.me).view_channel):
+                return await i.response.send_message("Choose a channel you can see where I can post.",ephemeral=True)
+            value = channel.id if channel else None
+            if channel and feature != 'logs':
+                default = 'Welcome to {server}, {user}! 🌱' if feature=='welcome' else '👋 {user} left {server}.'
+                value = [channel.id,message or default]
+        store.put(g.id,feature,value)
+        note = f"**{feature}** · {'enabled' if value else 'disabled'}"
+        if feature in ('welcome','goodbye') and value and not bot.intents.members:
+            note += '\nEnable Server Members Intent in Discord and restart the bot to activate greetings.'
+        await i.response.send_message(note,ephemeral=True)
+
+    async def greeting(member, key):
+        config = store.get(member.guild.id,key)
+        await log(member.guild,f"{key} · <@{member.id}>")
+        if config:
+            channel = member.guild.get_channel(config[0])
+            if channel:
+                await channel.send(render(config[1],member),allowed_mentions=NO_PINGS)
+
+    @bot.listen()
+    async def on_member_join(member):
+        await greeting(member,'welcome')
+
+    @bot.listen()
+    async def on_member_remove(member):
+        await greeting(member,'goodbye')
+
+    @bot.listen()
+    async def on_guild_channel_create(channel):
+        await log(channel.guild,f"Channel created · {channel.id}")
+
+    @bot.listen()
+    async def on_guild_channel_delete(channel):
+        await log(channel.guild,f"Channel deleted · {channel.id}")
+
+    async def moderate(i, member, action, reason, minutes=None):
+        if not can_act(i.guild,i.user,member) or (minutes and member.guild_permissions.administrator):
+            return await i.response.send_message("That target is protected by role hierarchy.",ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        audit = f"{i.user.id} · {reason}"[:450]
+        if action == 'Ban':
+            await member.ban(reason=audit,delete_message_seconds=0)
+        elif action == 'Kick':
+            await member.kick(reason=audit)
+        else:
+            await member.timeout(timedelta(minutes=minutes),reason=audit)
+        text = f"{action} · <@{member.id}> by <@{i.user.id}>"
+        if minutes:
+            text += f" · {minutes} min"
+        await i.followup.send(text,ephemeral=True)
+        await log(i.guild,text)
+
+    @tree.command(name='ban',description='Ban a member without deleting message history')
+    @app.guild_only()
+    @app.default_permissions(ban_members=True)
+    @app.checks.has_permissions(ban_members=True)
+    async def ban(i: discord.Interaction, member: discord.Member, reason: str):
+        await moderate(i,member,'Ban',reason)
+
+    @tree.command(name='kick',description='Remove a member from the server')
+    @app.guild_only()
+    @app.default_permissions(kick_members=True)
+    @app.checks.has_permissions(kick_members=True)
+    async def kick(i: discord.Interaction, member: discord.Member, reason: str):
+        await moderate(i,member,'Kick',reason)
+
+    @tree.command(name='timeout',description='Temporarily mute a member for 1 to 40320 minutes')
+    @app.guild_only()
+    @app.default_permissions(moderate_members=True)
+    @app.checks.has_permissions(moderate_members=True)
+    async def timeout(i: discord.Interaction, member: discord.Member, minutes: app.Range[int,1,40320], reason: str):
+        await moderate(i,member,'Timeout',reason,minutes)
+
+    @tree.command(name='purge',description='Remove unpinned messages among the last 1–100 messages here')
+    @app.guild_only()
+    @app.default_permissions(manage_messages=True)
+    @app.checks.has_permissions(manage_messages=True)
+    async def purge(i: discord.Interaction, count: app.Range[int,1,100]):
+        await i.response.defer(ephemeral=True)
+        deleted = await i.channel.purge(limit=count,check=lambda m: not m.pinned)
+        text = f"Removed {len(deleted)} messages in <#{i.channel_id}> by <@{i.user.id}>"
+        await i.followup.send(text,ephemeral=True)
+        await log(i.guild,text)
+
+    @tree.command(name='ticket',description='Open a private support channel with staff')
+    @app.guild_only()
+    async def ticket(i: discord.Interaction):
+        g = i.guild
+        staff = g.get_role(store.get(g.id,'tickets',0))
+        if not staff or staff.is_default():
+            return await i.response.send_message("Ask a server manager to configure `/setup tickets` with a staff role.",ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        key = f'open:{i.user.id}'
+        async with locks.setdefault(g.id,asyncio.Lock()):
+            ch = g.get_channel(store.get(g.id,key,0))
+            if not ch:
+                allow = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True)
+                ch = await g.create_text_channel(f'ticket-{i.user.id}', overwrites={
+                    g.default_role:discord.PermissionOverwrite(view_channel=False),
+                    staff:allow, i.user:allow, g.me:allow},reason='Support ticket')
+                store.put(g.id,key,ch.id)
+                store.put(g.id,f'ticket:{ch.id}',[i.user.id,staff.id])
+                await ch.send("🎫 **Support ticket**\nDescribe your issue here. Staff and administrators can read this channel. Use `/close-ticket` to close it.")
+                await log(g,f"Ticket opened · {ch.id}")
+        await i.followup.send(f"Your ticket · {ch.mention}",ephemeral=True)
+
+    @tree.command(name='close-ticket',description='Close this ticket and keep its history for staff')
+    @app.guild_only()
+    async def close_ticket(i: discord.Interaction):
+        g = i.guild
+        key = f'ticket:{i.channel_id}'
+        async with locks.setdefault(g.id,asyncio.Lock()):
+            data = store.get(g.id,key)
+            if not data or not (i.user.id==data[0] or i.user.get_role(data[1]) or i.permissions.manage_channels):
+                return await i.response.send_message("Only the requester or staff can close an open ticket here.",ephemeral=True)
+            await i.response.defer(ephemeral=True)
+            overwrites = {k:v for k,v in i.channel.overwrites.items() if k.id != data[0]}
+            await i.channel.edit(name=f'closed-{i.channel_id}',overwrites=overwrites)
+            store.put(g.id,key,None)
+            store.put(g.id,f'open:{data[0]}',None)
+            await log(g,f"Ticket closed · {i.channel_id} by <@{i.user.id}>")
+            await i.followup.send("Ticket closed. Staff retain access.",ephemeral=True)
+
+    @tree.command(name='reply',description='Save a custom command or exact automatic reply. Omit response to remove.')
+    @app.guild_only()
+    @app.default_permissions(manage_guild=True)
+    @app.checks.has_permissions(manage_guild=True)
+    async def reply(i: discord.Interaction, kind: Literal['command','auto'], trigger: app.Range[str,1,80],
+                    response: app.Range[str,1,1000]=None):
+        key = trigger.strip().casefold()
+        if not key or (kind=='command' and (not re.fullmatch('[a-z0-9_-]{1,32}',key) or key in reserved)):
+            return await i.response.send_message("Choose an unused command name with letters, digits, - or _.",ephemeral=True)
+        mapping = store.get(i.guild_id,kind,{})
+        if response:
+            mapping[key] = response
+        else:
+            mapping.pop(key,None)
+        store.put(i.guild_id,kind,mapping)
+        await i.response.send_message("Reply saved." if response else "Reply removed.",ephemeral=True)
+
+    @tree.command(name='custom',description='List custom commands for this server')
+    @app.guild_only()
+    async def custom(i: discord.Interaction):
+        names = sorted(store.get(i.guild_id,'command',{}))
+        text = ' '.join(f'`owo {n}`' for n in names) or 'No custom commands yet.'
+        await i.response.send_message(text[:1900],ephemeral=True)
+
+    @tree.command(name='run',description='Run a server custom command by name')
+    @app.guild_only()
+    async def run_custom(i: discord.Interaction, name: str):
+        text = store.get(i.guild_id,'command',{}).get(name.strip().casefold())
+        if not text:
+            return await i.response.send_message('Use `/custom` to see available commands.',ephemeral=True)
+        await i.response.send_message(render(text,i.user),allowed_mentions=NO_PINGS)
+
+    @tree.command(name='rank',description='View your level and progress to the next level')
+    @app.guild_only()
+    async def rank(i: discord.Interaction):
+        xp = await asyncio.to_thread(run,i.guild_id,i.user.id,'rank-xp',game_path)
+        await i.response.send_message(embed=rank_card(i.user,xp))
+
+    async def message_handler(message):
+        g, user = message.guild, message.author
+        if not g or user.bot or message.webhook_id or not message.content:
+            return
+        line = message.content.strip().casefold()
+        if line.startswith('owo '):
+            text = store.get(g.id,'command',{}).get(line[4:].strip())
+            if text:
+                await message.channel.send(render(text,user),allowed_mentions=NO_PINGS)
+                return True
+        else:
+            if store.get(g.id,'chat-xp') and len(line)>=3:
+                await asyncio.to_thread(run,g.id,user.id,'chat-xp',game_path)
+            text = store.get(g.id,'auto',{}).get(line)
+            if text and cooldowns.get(message.channel.id,0)<=time.monotonic():
+                cooldowns[message.channel.id] = time.monotonic()+5
+                await message.channel.send(render(text,user),allowed_mentions=NO_PINGS)
+        return False
+
+    @tree.command(name='reaction-role',description='Post a ⭐ panel for a cosmetic role with no permissions')
+    @app.guild_only()
+    @app.default_permissions(manage_roles=True)
+    @app.checks.has_permissions(manage_roles=True)
+    async def reaction_role(i: discord.Interaction, role: discord.Role):
+        if not safe_role(role) or (i.user.id != i.guild.owner_id and i.user.top_role <= role):
+            return await i.response.send_message("Choose a badge below both roles with no permissions or channel access.",ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        post = await i.channel.send(f"⭐ **{discord.utils.escape_markdown(role.name)}**\nReact with ⭐ to get this badge. Remove your reaction to give it back.",allowed_mentions=NO_PINGS)
+        await post.add_reaction('⭐')
+        store.put(i.guild_id,f'badge:{post.id}',role.id)
+        await i.followup.send("Badge panel posted. Delete the panel to stop new assignments.",ephemeral=True)
+
+    async def badge(event, add):
+        if not event.guild_id or str(event.emoji)!='⭐' or event.user_id==bot.user.id:
+            return
+        g = bot.get_guild(event.guild_id)
+        if not g:
+            return
+        role = g.get_role(store.get(g.id,f'badge:{event.message_id}',0))
+        if not safe_role(role):
+            return
+        try:
+            member = event.member or await g.fetch_member(event.user_id)
+            if not member.bot:
+                change = member.add_roles if add else member.remove_roles
+                await change(role,reason='Self-service badge')
+        except discord.HTTPException:
+            await log(g,'Badge change failed. Check role position and permissions.')
+
+    @bot.listen()
+    async def on_raw_reaction_add(payload):
+        await badge(payload,True)
+
+    @bot.listen()
+    async def on_raw_reaction_remove(payload):
+        await badge(payload,False)
+
+    @bot.listen()
+    async def on_raw_message_delete(payload):
+        if payload.guild_id:
+            for prefix in ('badge','draw'):
+                key = f'{prefix}:{payload.message_id}'
+                if store.get(payload.guild_id,key):
+                    store.put(payload.guild_id,key,None)
+
+    @tree.command(name='giveaway',description='Host a free community giveaway. The host delivers the prize.')
+    @app.guild_only()
+    @app.default_permissions(manage_guild=True)
+    @app.checks.has_permissions(manage_guild=True)
+    async def giveaway(i: discord.Interaction, prize: app.Range[str,1,120], minutes: app.Range[int,1,10080]):
+        await i.response.defer(ephemeral=True)
+        ends = int(time.time())+minutes*60
+        title = discord.utils.escape_markdown(prize)
+        post = await i.channel.send(f"🎉 **{title}**\nReact with 🎉 to enter for free. Ends <t:{ends}:R>.\nHosted by {i.user.mention} · Host delivers the prize.",allowed_mentions=NO_PINGS)
+        await post.add_reaction('🎉')
+        store.put(i.guild_id,f'draw:{post.id}',[i.channel_id,ends,title,None])
+        await i.followup.send("Giveaway opened. Delete the post to cancel.",ephemeral=True)
+
+    @tasks.loop(seconds=15)
+    async def finish_draws():
+        for gid,key,data in store.entries('draw:'):
+            channel_id,ends,title,outcome = data
+            if time.time()<ends:
+                continue
+            g = bot.get_guild(gid)
+            if not g:
+                continue
+            try:
+                channel = g.get_channel_or_thread(channel_id) or await bot.fetch_channel(channel_id)
+                post = await channel.fetch_message(int(key.split(':')[1]))
+                if outcome is None:
+                    reaction = next((r for r in post.reactions if str(r.emoji)=='🎉'),None)
+                    entrants = [u.id async for u in reaction.users(limit=None) if not u.bot] if reaction else []
+                    outcome = f"Winner · <@{random.choice(entrants)}>" if entrants else 'No entries'
+                    store.put(gid,key,[channel_id,ends,title,outcome])
+                await post.edit(content=f"🎉 **{title}** · Closed\n{outcome}",allowed_mentions=NO_PINGS)
+                store.put(gid,key,None)
+                await log(g,f"Giveaway closed · {outcome}")
+            except discord.NotFound:
+                store.put(gid,key,None)
+            except discord.HTTPException:
+                continue
+
+    @bot.listen()
+    async def on_ready():
+        if not finish_draws.is_running():
+            finish_draws.start()
+
+    return message_handler
