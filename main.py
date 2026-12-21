@@ -41,7 +41,7 @@ GUIDE = {
     "battle": ("@player", "Compare companions and gain 5 XP. Both players need a pet."),
     "inventory": ("", "Check your equipped gear."),
     "team": ("fox", "Choose a pet from your zoo. Omit the name to see your current pet."),
-    "pray": ("@player", "Give another player one reputation every 12 hours."),
+    "pray": ("@player", "Use `owo pray` for yourself or mention a player. Give +1 reputation once every 12 hours."),
     "profile": ("", "Check level, XP, wins, reputation and species collected."),
     "help": ("hunt", "Look up a command or use `owo help` for the full list."),
     "ping": ("", "Check the bot’s Discord connection latency."),
@@ -186,6 +186,14 @@ async def transfer(interaction: discord.Interaction, player: discord.Member, amo
 @discord.app_commands.guild_only()
 async def balance(interaction: discord.Interaction, player: discord.Member = None):
     await wallet_reply(interaction, "cash", player)
+
+
+@bot.tree.command(name="pray", description="Give yourself or another player +1 reputation every 12 hours")
+@discord.app_commands.guild_only()
+@discord.app_commands.describe(player="Leave blank to pray for yourself")
+async def pray(interaction: discord.Interaction, player: discord.Member = None):
+    command = f"pray <@{player.id}>" if player else "pray"
+    await trail.callback(interaction, command)
 
 
 @bot.event

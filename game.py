@@ -2,7 +2,7 @@ import sqlite3, random, json, time, re
 
 animals = dict(mouse=1, frog=1, finch=1, fox=2, otter=2, lynx=3, crane=3, phoenix=5)
 shop = dict(compass=80, shield=150, crown=400)
-usage = "hunt • zoo • team [animal] • battle @player • cash • daily • work • shop • buy item • inventory • sell animal • give @player amount • pray @player • profile • leaderboard • help"
+usage = "hunt • zoo • team [animal] • battle @player • cash • daily • work • shop • buy item • inventory • sell animal • give @player amount • pray [@player] • profile • leaderboard • help"
 
 def fresh():
     return dict(coins=0, pets={}, items=[], team='', xp=0, rep=0, wins=0, timers={})
@@ -19,7 +19,7 @@ def play(p, players, cmd, args, target):
     cooldown = dict(daily=86400, work=300, hunt=15, battle=60, pray=43200).get(cmd)
     if cooldown and p['timers'].get(cmd,0)>now:
         return f"Try again <t:{p['timers'][cmd]}:R>."
-    if cmd in ('pray','battle'):
+    if cmd == 'battle':
         if not target or target not in players or players[target] is p:
             return 'Mention another player who has started in this server.'
         other = players[target]
@@ -68,8 +68,12 @@ def play(p, players, cmd, args, target):
         other['coins']+=amount
         return f'Transferred {amount} Cowoncy to <@{target}>.'
     elif cmd == 'pray':
-        other['rep']+=1
-        result=f'<@{target}> received 1 reputation.'
+        if len(args) > 1 or (args and not target):
+            return 'Use `owo pray` for yourself or `owo pray @player` for someone else.'
+        recipient = players.setdefault(target, fresh()) if target else p
+        recipient['rep'] += 1
+        who = 'You' if recipient is p else f'<@{target}>'
+        result = f"{who} received **+1 reputation**. Total **{recipient['rep']}**."
     elif cmd == 'profile':
         return ('👑 ' if 'crown' in items else '')+f"Level {1+p['xp']//50} · {p['xp']} XP · {p['wins']} wins · {p['rep']} reputation · {len(pets)}/8 species"
     elif cmd == 'leaderboard':

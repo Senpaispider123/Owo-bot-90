@@ -27,3 +27,15 @@ class Tests(unittest.TestCase):
         f('pray <@2>')
         self.assertIn('1 reputation',f('profile',2))
         self.assertIn('10 XP',f('leaderboard'))
+
+    def test_pray(self):
+        f = self.play
+        self.assertIn('Use', f('pray invalid'))
+        self.assertIn('You received', f('pray'))
+        self.assertIn('Try again', f('pray <@2>'))
+        self.assertIn('You received', f('pray <@!2>', 2))
+        self.assertIn('1 reputation', f('profile', 2))
+        self.assertIn('received', f('pray <@4>', 3))
+        self.assertIn('Try again', f('pray', 3))
+        self.assertIn('1 reputation', f('profile', 4))
+        self.assertIn('0 reputation', f('profile', 3))
