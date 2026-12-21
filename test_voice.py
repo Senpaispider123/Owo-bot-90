@@ -88,7 +88,11 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':''}):
                 msg.content='owo youtube A & B'
                 await handle(msg)
-                self.assertIn('search_query=A+%26+B',channel.send.await_args.args[0])
+                self.assertIn('search_query=A+%26+B',channel.send.await_args.kwargs['view'].children[0].url)
+                for command in ('owo yt', 'owo search youtube'):
+                    msg.content=command+' Dollar by G Khan'
+                    await handle(msg)
+                    self.assertIn('watch?v=jdCoUCk6Et0',channel.send.await_args.args[0])
             channel.typing=lambda: MagicMock()
             target=MagicMock(spec=discord.VoiceChannel)
             target.permissions_for.return_value=discord.Permissions.all()
@@ -99,6 +103,14 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             with unittest.mock.patch.object(v,'search_song',return_value=None):
                 await handle(msg)
                 self.assertIn('No streamable',channel.send.await_args.args[0])
+                msg.content='owo play dollar by g khan'
+                await handle(msg)
+                self.assertIn('watch?v=jdCoUCk6Et0',channel.send.await_args.args[0])
+                msg.content='owo play Summer Day'
+                with unittest.mock.patch.dict(v.os.environ,{'YOUTUBE_API_KEY':'test'}), unittest.mock.patch.object(v,'youtube_result',return_value='https://www.youtube.com/watch?v=abcdefghijk') as lookup:
+                    await handle(msg)
+                    lookup.assert_awaited_once_with('Summer Day')
+                    self.assertIn('watch?v=abcdefghijk',channel.send.await_args.args[0])
             song=v.Track('Summer Day','audius','ABC',channel)
             with unittest.mock.patch.object(v,'search_song',return_value=song), unittest.mock.patch.object(v,'start_stream') as stream:
                 await handle(msg)

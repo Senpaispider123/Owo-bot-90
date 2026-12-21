@@ -34,7 +34,7 @@ SOUNDS = {
     "drum": (130, 92, 74, 65),
 }
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
-COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
+COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube yt search".split())
 GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo play Song Name` · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
@@ -556,8 +556,7 @@ def install(bot, store):
                 except (OSError,HTTPException,ValueError,KeyError,TypeError):
                     return "Music search is temporarily unavailable. Try again shortly."
                 if not track:
-                    return (f"No streamable match in the selected catalogs up to 10 minutes. "
-                            f"[Search YouTube]({youtube_search(arg)}) to listen outside voice.")
+                    return ("youtube", arg)
                 if not user.voice or user.voice.channel != target:
                     return "Join the same voice channel to start playback."
             if not vc:
@@ -673,13 +672,23 @@ def install(bot, store):
         if action=='play':
             async with channel.typing():
                 return await request(message.author,channel,'play',title)
-        url = youtube_search(title)
-        if os.getenv('YOUTUBE_API_KEY') and time.monotonic()-search_times.get(gid,-30)>=8:
+        return ("youtube", title)
+
+    async def youtube_reply(gid, query, missed):
+        intro = "No streamable match in voice. " if missed else ""
+        normalized = " ".join(re.findall(r"\w+", query.casefold()))
+        result = None
+        if normalized in {"dollar by g khan", "dollar g khan", "g khan dollar"}:
+            result = "https://www.youtube.com/watch?v=jdCoUCk6Et0"
+            intro += "**Dollar · G Khan** · "
+        elif os.getenv('YOUTUBE_API_KEY') and time.monotonic()-search_times.get(gid,-30)>=8:
             search_times[gid]=time.monotonic()
-            result = await youtube_result(title)
-            if result:
-                return f"▶️ Play on YouTube · {result}"
-        return f"🔎 [Search YouTube for this song]({url})\nFor voice playback, try `owo play Song Name`."
+            result = await youtube_result(query)
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="Search YouTube",url=youtube_search(query)))
+        if result:
+            return intro + "Open on YouTube (outside voice)\n" + result, view
+        return intro + "Search YouTube outside voice for **" + discord.utils.escape_markdown(query) + "**.", view
 
     async def prefix(message):
         if not message.guild or message.author.bot or message.webhook_id:
@@ -690,11 +699,18 @@ def install(bot, store):
         action = parts[1].lower()
         title = parts[2].strip() if len(parts)>2 else ''
         attachment = next(iter(message.attachments),None)
+        if action in ('yt','search'):
+            if action=='search':
+                title = re.sub(r'^youtube(?:\s+|$)', '', title, flags=re.I)
+            action='youtube'
         if action in ('save','youtube') or (action=='play' and title and not attachment):
             text = await song_command(message,action,title,attachment)
         else:
             text = await request(message.author,message.channel,action,title,attachment)
-        await message.channel.send(text,allowed_mentions=discord.AllowedMentions.none())
+        view = None
+        if isinstance(text, tuple) and text[0]=='youtube':
+            text, view = await youtube_reply(message.guild.id,text[1],action=='play')
+        await message.channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
         return True
 
     @bot.listen()

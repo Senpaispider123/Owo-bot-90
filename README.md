@@ -43,4 +43,4 @@ Join a regular voice channel and type `owo play lofi` or `owo play Song Name Art
 
 Optional local favorites: attach a permitted audio file to `owo save Song Name` and use `owo play Song Name` in the same text channel. Titles ignore case and repeated spaces. The bot remembers the Discord message reference. Keep the original attachment available. Both the listener and bot need Read Message History.
 
-`owo youtube Song Name` offers a YouTube search link. Optionally configure YOUTUBE_API_KEY in the host's secret settings with YouTube Data API v3 enabled for a direct video result. The search phrase is sent to YouTube when this integration is enabled. YouTube playback uses the video player, outside the voice queue.
+`owo youtube Song Name` (also `owo yt` or `owo search youtube`) and unsuccessful voice searches offer a YouTube search button. Dollar by G Khan has a built-in official video link. Optionally configure YOUTUBE_API_KEY in the host's secret settings with YouTube Data API v3 enabled for a direct video result. The search phrase is sent to YouTube when this integration is enabled. YouTube playback uses the video player, outside the voice queue.
