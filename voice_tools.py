@@ -22,6 +22,7 @@ import discord
 from discord.ext import tasks
 
 SOUNDS = {
+    "check": (440, 554, 659, 880, 659, 554, 440, 554, 659, 880, 659, 554),
     "chime": (659, 988, 1319),
     "laser": (1400, 1000, 710, 480, 280, 160),
     "win": (523, 659, 784, 1047, 1319),
@@ -30,8 +31,8 @@ SOUNDS = {
     "drum": (130, 92, 74, 65),
 }
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
-COMMANDS = set("join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
-GUIDE = ("🎵 **Voice controls** · Join a voice channel first.\n"
+COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
+GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
          "`owo play Song Name` · Audius · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
@@ -96,7 +97,7 @@ class Room:
     pending: deque = field(default_factory=deque)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     current: object = None
-    volume: int = 45
+    volume: int = 70
     idle: float = field(default_factory=time.monotonic)
     last_welcome: float = -100
     last_request: float = -100
@@ -207,6 +208,73 @@ async def prepare(track, volume):
     return source(data,fmt,volume)
 
 
+class CheckedAudio(discord.AudioSource):
+    """Measure outgoing PCM only. Do not store samples or read incoming audio."""
+    def __init__(self, source):
+        self.source = source
+        self.frames = 0
+        self.audible = False
+        self.ended = False
+
+    @property
+    def volume(self):
+        return self.source.volume
+
+    @volume.setter
+    def volume(self, value):
+        self.source.volume = value
+
+    def read(self):
+        data = self.source.read()
+        if not data:
+            self.ended = True
+            return data
+        self.frames += 1
+        if not self.audible and any(abs(x)>80 for x in memoryview(data).cast('h')[::8]):
+            self.audible = True
+        return data
+
+    def cleanup(self):
+        self.source.cleanup()
+
+
+def voice_issue(guild):
+    state = getattr(guild.me,'voice',None)
+    if state and state.mute:
+        return "I'm server-muted. A moderator needs to unmute me in voice."
+    if state and (state.suppress or state.self_mute):
+        return "Discord has muted my voice connection. Try `owo leave`, then `owo soundcheck`."
+    return None
+
+
+async def ready_for_audio(vc):
+    # Allow discord.py to finish Discord's voice session setup before sending.
+    connection = getattr(vc, '_connection', None)
+    for _ in range(60):
+        if not vc.is_connected():
+            return False
+        if not getattr(connection,'dave_protocol_version',0) or connection.can_encrypt:
+            return True
+        await asyncio.sleep(0.1)
+    return False
+
+
+async def playback_report(vc, audio, track):
+    for _ in range(50):
+        if audio.audible or audio.ended:
+            break
+        await asyncio.sleep(.1)
+    print("Voice output",track.fmt,"frames",audio.frames,"audible",audio.audible,
+          "connected",vc.is_connected(),flush=True)
+    if not audio.audible and track.channel:
+        message = ("No audible audio yet. Try `owo stop` then `owo soundcheck`."
+                   if audio.volume else "Volume is zero. Use `owo volume 70`.")
+        try:
+            await track.channel.send(message)
+        except discord.HTTPException:
+            pass
+
+
 async def advance(guild, room):
     # Caller holds the room lock. Ignore stale callbacks after stop or leave.
     vc = guild.voice_client
@@ -215,7 +283,12 @@ async def advance(guild, room):
         item = room.pending.popleft()
         audio = None
         try:
-            audio = await prepare(item,room.volume)
+            if not await ready_for_audio(vc):
+                print("Voice setup pending",flush=True)
+                if item.channel:
+                    await item.channel.send("Voice setup is still pending. Use `owo leave` then `owo soundcheck`.")
+                return
+            audio = CheckedAudio(await prepare(item,room.volume))
             room.current = item
 
             def finished(error, track=item):
@@ -223,7 +296,12 @@ async def advance(guild, room):
                     asyncio.run_coroutine_threadsafe(complete(guild,room,track,error),loop)
 
             vc.play(audio,after=finished)
-            return
+            asyncio.create_task(playback_report(vc,audio,item))
+            for _ in range(12):
+                if audio.audible or audio.ended:
+                    break
+                await asyncio.sleep(.05)
+            return audio.audible
         except Exception as exc:
             room.current = None
             if audio:
@@ -336,7 +414,7 @@ def install(bot, store):
             return f"Voice welcomes are **{arg.lower()}** for the bot’s current voice channel."
         if action == 'sound' and not arg:
             return "🎛️ Try `owo sound win` · " + " · ".join(SOUNDS)
-        track = make_track(action,arg,attachment,channel)
+        track = Track('Speaker test','tone','check',channel) if action=='soundcheck' else make_track(action,arg,attachment,channel)
         room = rooms.setdefault(guild.id, Room())
         async with room.lock:
             target = user.voice and user.voice.channel
@@ -346,6 +424,14 @@ def install(bot, store):
             if vc and vc.channel != target:
                 return "Join my current voice channel to use playback controls."
             if track or action=='join':
+                if getattr(user.voice,'deaf',False) or getattr(user.voice,'self_deaf',False):
+                    return "You're deafened in Discord. Turn off Deafen before testing audio."
+                if voice_issue(guild):
+                    return voice_issue(guild)
+                if not vc and not room.volume:
+                    room.volume = 70
+                if track and not room.volume:
+                    return "Bot volume is zero. Use `owo volume 70` first." 
                 perms = target.permissions_for(guild.me)
                 if not (perms.view_channel and perms.connect and perms.speak):
                     return "I need View Channel, Connect and Speak in that voice channel."
@@ -369,8 +455,12 @@ def install(bot, store):
                     return "I'm not in voice. Use `owo join` or `owo play`."
                 room.pending.clear()
                 room.current = None
-                vc = await target.connect(timeout=18,reconnect=False,self_deaf=True)
+                vc = await target.connect(timeout=18,reconnect=True,self_deaf=True)
                 room.idle = time.monotonic()
+            if track and voice_issue(guild):
+                return voice_issue(guild)
+            if action=='soundcheck' and room.current:
+                return "Use `owo stop` before the speaker test. Your current track is still active."
             if action=='join':
                 return f"🔊 Connected to {target.mention}. Try `owo voice`."
             if action in ('stop','leave'):
@@ -416,8 +506,14 @@ def install(bot, store):
             room.pending.append(track)
             if room.current:
                 return f"Queued **{track.label}** · #{len(room.pending)}"
-            await advance(guild,room)
-            return f"🎵 Playing **{track.label}**" if room.current else "Playback couldn’t start."
+            audible = await advance(guild,room)
+            if not room.current:
+                return "Playback couldn’t start."
+            if not audible:
+                return "Waiting for audible audio…"
+            if action=='soundcheck':
+                return f"🔊 Test tones generated at {room.volume}%. If silent, check my user volume and local mute in Discord."
+            return f"🎵 Playing **{track.label}** · {room.volume}%"
 
     async def request(*args):
         try:

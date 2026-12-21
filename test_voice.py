@@ -102,9 +102,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             song=v.Track('Summer Day','audius','ABC',channel)
             with unittest.mock.patch.object(v,'search_song',return_value=song), unittest.mock.patch.object(v,'start_stream') as stream:
                 await handle(msg)
-                stream.assert_called_once_with('ABC',45)
+                stream.assert_called_once_with('ABC',70)
                 guild.voice_client.play.assert_called_once()
-                self.assertIn('Playing',channel.send.await_args.args[0])
+                self.assertIn('Waiting',channel.send.await_args.args[0])
                 with unittest.mock.patch.object(v,'time',Obj(monotonic=lambda:10**12)):
                     await handle(msg)
                     self.assertIn('Queued',channel.send.await_args.args[0])
@@ -115,3 +115,24 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(v.choose_song([row|changes],'Morning',None))
         match=v.choose_song([row|dict(title='Morning remix',id='1'),row],'morning',None)
         self.assertEqual(match.data,'123')
+
+    async def test_speaker_check(self):
+        vc=MagicMock()
+        vc._connection.dave_protocol_version=1
+        vc._connection.can_encrypt=True
+        self.assertTrue(await v.ready_for_audio(vc))
+        vc.is_connected.return_value=False
+        self.assertFalse(await v.ready_for_audio(vc))
+        self.assertIn("server-muted",v.voice_issue(Obj(me=Obj(voice=Obj(mute=True)))))
+        src=v.CheckedAudio(await v.prepare(v.Track('test','tone','check'),70))
+        try:
+            src.volume=0
+            self.assertEqual(len(src.read()),3840)
+            self.assertFalse(src.audible)
+            src.volume=.7
+            self.assertEqual(len(src.read()),3840)
+            self.assertTrue(src.audible)
+            while src.read():
+                pass
+        finally:
+            src.cleanup()
