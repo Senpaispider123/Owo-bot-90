@@ -1,5 +1,7 @@
 """One playback queue per Discord server. No incoming voice is recorded."""
 import asyncio
+import catalogs
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 from importlib.metadata import version
 from http.client import HTTPException
@@ -34,12 +36,12 @@ SOUNDS = {
 FORMATS = {"mp3":"mp3", "wav":"wav", "ogg":"ogg", "opus":"ogg", "flac":"flac"}
 COMMANDS = set("soundcheck join leave play pause resume stop skip volume queue sound tts voicewelcome voice save youtube".split())
 GUIDE = ("🎵 **Voice controls** · Join voice, then try `owo soundcheck`.\n"
-         "`owo play Song Name` · Audius · `owo queue` · `owo skip`\n"
+         "`owo play Song Name` · `owo queue` · `owo skip`\n"
          "`owo pause` · `owo resume` · `owo stop` · `owo volume 50`\n"
          "`owo join` · `owo leave` · `owo tts Hello everyone`\n"
          "**Soundboard** · `owo sound chime` · laser · win · sad · pop · drum\n"
          "**Managers** · `owo voicewelcome on` or `off`\n"
-         "Add the artist for better matches. `owo youtube Song Name` opens YouTube separately.")
+         "Sources · Audius, Wikimedia Commons, Internet Archive. Try `owo play wiki: Moonlight Sonata`.\n `owo youtube Song Name` opens YouTube separately.")
 
 
 def tone(name):
@@ -91,6 +93,7 @@ class Track:
     fmt: str
     data: object
     channel: object = None
+    alternatives: list = field(default_factory=list)
 
 
 @dataclass
@@ -119,6 +122,8 @@ def choose_song(items, query, channel):
             continue
         title = row.get('title') or 'Untitled'
         artist = (row.get('user') or {}).get('name') or 'Unknown artist'
+        if not catalogs.matches(query,title+' '+artist):
+            continue
         label = ' '.join(f'{title[:54]} — {artist[:32]} · Audius'.split())
         label = discord.utils.escape_markdown(discord.utils.escape_mentions(label))
         item = Track(label,'audius',row['id'],channel)
@@ -128,7 +133,7 @@ def choose_song(items, query, channel):
     return choices[0] if choices else None
 
 
-def search_song(query, channel):
+def search_audius(query, channel):
     query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
     params = urlencode({'query':query,'limit':5})
     request = Request(API+'tracks/search?'+params, headers={'User-Agent':AGENT})
@@ -136,16 +141,81 @@ def search_song(query, channel):
         return choose_song(json.loads(response.read(2000000))['data'],query,channel)
 
 
+SEARCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix='catalog')
+
+
+def catalog_track(recording, channel):
+    title = ' '.join(recording.title.split())[:54]
+    artist = ' '.join(recording.artist.split())[:32]
+    label = ' — '.join(filter(None,(title,artist))) + ' · ' + recording.provider
+    label = discord.utils.escape_markdown(discord.utils.escape_mentions(label))
+    return Track(label,'catalog',recording,channel)
+
+
+def search_song(query, channel):
+    source, sep, rest = query.partition(':')
+    source = source.strip().lower()
+    if sep and source in ('audius','wiki','archive'):
+        query = rest.strip()
+    else:
+        source = 'auto'
+    query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
+    if not catalogs.words(query):
+        return None
+    providers = {'audius':lambda:search_audius(query,channel),
+                 'wiki':lambda:[catalog_track(r,channel) for r in catalogs.commons(query)],
+                 'archive':lambda:[catalog_track(r,channel) for r in catalogs.archive(query)]}
+    jobs = {k:SEARCH_POOL.submit(fn) for k,fn in providers.items() if source in ('auto',k)}
+    # Don't hold up two available sources for a slow third service.
+    done, pending = wait(jobs.values(),timeout=16 if source!='auto' else 5)
+    if pending:
+        has_result = any(not f.exception() and f.result() for f in done)
+        extra, pending = wait(pending,timeout=1 if has_result else 11)
+        done.update(extra)
+    for future in pending:
+        future.cancel()
+    options = []
+    successes = 0
+    for key,job in jobs.items():
+        if job not in done:
+            continue
+        try:
+            items = job.result()
+            if key=='audius':
+                items = [items] if items else []
+            options.extend(items[:2])
+            successes += 1
+        except Exception as exc:
+            print('Catalog unavailable',key,type(exc).__name__,flush=True)
+    if not successes:
+        raise OSError('Music catalogs unavailable')
+    if not options:
+        return None
+    # Prefer one result from each provider before trying a second recording.
+    options.sort(key=lambda x: len(x.label.split(' — ')[0]) if x.fmt=='catalog' else 0)
+    first = options[0]
+    other = [t for t in options[1:] if t.fmt!=first.fmt or
+             (t.fmt=='catalog' and t.data.provider!=first.data.provider)]
+    first.alternatives = (other+[t for t in options[1:] if t not in other])[:2]
+    return first
+
+
 class Stream:
     # The FFmpeg feeder thread pulls small chunks as playback advances.
     def __init__(self, track_id):
-        if not re.fullmatch('[A-Za-z0-9_-]{1,48}',track_id):
-            raise ValueError('Invalid catalog ID')
-        request = Request(API+'tracks/'+track_id+'/stream',
-                          headers={'User-Agent':AGENT,'Range':'bytes=0-'})
+        if isinstance(track_id,catalogs.Recording):
+            url, self.fmt = track_id.url, track_id.fmt
+            if not url.startswith(('https://upload.wikimedia.org/wikipedia/commons/','https://archive.org/download/')) or self.fmt not in ('ogg','mp3','wav','flac'):
+                raise ValueError("Unexpected catalog address or format")
+        else:
+            if not re.fullmatch('[A-Za-z0-9_-]{1,48}',track_id):
+                raise ValueError('Invalid catalog ID')
+            url, self.fmt = API+'tracks/'+track_id+'/stream','mp3'
+        request = Request(url, headers={'User-Agent':AGENT,'Range':'bytes=0-'})
         self.response = urlopen(request,timeout=20)
         self.stopped = False
-        if self.response.headers.get_content_type() not in ('audio/mpeg','audio/mp3','application/octet-stream'):
+        mime = self.response.headers.get_content_type()
+        if not (mime.startswith('audio/') or mime in ('application/ogg','application/octet-stream')):
             self.response.close()
             raise ValueError('Stream unavailable')
 
@@ -164,8 +234,24 @@ class LiveAudio(AudioPipe):
         self.stream = stream
         self.first_frame = None
         super().__init__(stream,pipe=True,
-            before_options="-nostdin -protocol_whitelist pipe,fd -f mp3 -threads 1",
+            before_options=f"-nostdin -protocol_whitelist pipe,fd -f {stream.fmt} -threads 1",
             options="-loglevel error -vn -sn -dn -t 600")
+
+    def _pipe_writer(self, source):
+        # Capture stdin before a concurrent stop clears discord.py's references.
+        pipe = self._stdin
+        try:
+            if pipe:
+                with pipe:
+                    while not source.stopped:
+                        chunk = source.read(self.BLOCKSIZE)
+                        if not chunk or source.stopped:
+                            break
+                        pipe.write(chunk)
+        except (OSError, ValueError):
+            pass  # FFmpeg stopped or the track was skipped.
+        finally:
+            source.response.close()
 
     def read(self):
         if self.first_frame:
@@ -175,7 +261,14 @@ class LiveAudio(AudioPipe):
 
     def cleanup(self):
         self.stream.stopped = True
+        proc = getattr(self,'_process',None)
+        writer = getattr(self,'_pipe_writer_thread',None)
         super().cleanup()
+        if proc and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
+        if writer:
+            writer.join(timeout=0.2)
 
 
 def start_stream(track_id,volume):
@@ -196,8 +289,15 @@ def start_stream(track_id,volume):
 
 
 async def prepare(track, volume):
-    if track.fmt == "audius":
-        return await asyncio.to_thread(start_stream,track.data,volume)
+    if track.fmt in ("audius","catalog"):
+        while True:
+            try:
+                return await asyncio.to_thread(start_stream,track.data,volume)
+            except (OSError, HTTPException, ValueError):
+                if not track.alternatives:
+                    raise
+                backup = track.alternatives.pop(0)
+                track.label, track.fmt, track.data = backup.label, backup.fmt, backup.data
     if track.fmt == 'speech':
         data = await asyncio.to_thread(speech, track.data)
         fmt = 'wav'
@@ -299,6 +399,11 @@ async def advance(guild, room):
                     asyncio.run_coroutine_threadsafe(complete(guild,room,track,error),loop)
 
             vc.play(audio,after=finished)
+            if item.fmt=='catalog' and item.channel:
+                try:
+                    await item.channel.send(f"🎼 {item.label}\n{item.data.credit}",allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    pass
             asyncio.create_task(playback_report(vc,audio,item))
             for _ in range(12):
                 if audio.audible or audio.ended:
@@ -449,9 +554,9 @@ def install(bot, store):
                 try:
                     track = await asyncio.to_thread(search_song,arg,channel)
                 except (OSError,HTTPException,ValueError,KeyError,TypeError):
-                    return "Audius couldn't complete the search. Try again shortly."
+                    return "Music search is temporarily unavailable. Try again shortly."
                 if not track:
-                    return (f"No streamable Audius match up to 10 minutes. "
+                    return (f"No streamable match in the selected catalogs up to 10 minutes. "
                             f"[Search YouTube]({youtube_search(arg)}) to listen outside voice.")
                 if not user.voice or user.voice.channel != target:
                     return "Join the same voice channel to start playback."

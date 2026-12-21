@@ -136,3 +136,30 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                 pass
         finally:
             src.cleanup()
+
+    async def test_catalog_fallback(self):
+        from unittest.mock import patch
+        rec=v.catalogs.Recording('Test Song','Someone','Wikimedia Commons',
+            'https://upload.wikimedia.org/wikipedia/commons/test.ogg','ogg','CC0')
+        with patch.object(v,'search_audius',return_value=v.Track('A','audius','ABC')), \
+             patch.object(v.catalogs,'commons',return_value=[rec]), \
+             patch.object(v.catalogs,'archive',side_effect=TimeoutError), \
+             patch.object(v,'start_stream',side_effect=[OSError(), 'playing']):
+            item=v.search_song('Test Song by Someone',None)
+            self.assertEqual(await v.prepare(item,70),'playing')
+            self.assertEqual(item.data,rec)
+            self.assertEqual(v.search_song('wiki: Test Song',None).data,rec)
+        self.assertFalse(v.catalogs.matches('Dollar G Khan','Dollar by another artist'))
+
+    async def test_stream_skip(self):
+        import io
+        class Clip:
+            stopped=False
+            fmt='wav'
+            response=io.BytesIO(v.tone('check')*50)
+            def read(self,n):
+                return self.response.read(n)
+        src=v.LiveAudio(Clip())
+        self.assertTrue(src.read())
+        src.cleanup()
+        self.assertTrue(src.stream.response.closed)
