@@ -35,3 +35,18 @@ class WalletTests(unittest.TestCase):
             self.assertIn('1,000,019 Cowoncy',play('leaderboard'))
             self.assertEqual(play('withdraw 19'),(1000019,0))
             self.assertEqual(play('wallet',2),(0,0))
+
+class FreeFlipTests(unittest.TestCase):
+    def test_reward_every_time(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            def play(line):
+                return run(7, 123, line, folder+'/db')
+            with patch('game.random.choice',side_effect=['Heads','Tails']):
+                self.assertIn('Heads',play('cf'))
+                self.assertEqual(play('wallet'),(1,0))
+                self.assertIn('Tails',play('cf'))
+                self.assertEqual(play('wallet'),(2,0))
+            play('cf 100')
+            play('cf all')
+            self.assertEqual(play('wallet'),(2,0))

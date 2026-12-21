@@ -2,7 +2,7 @@ import sqlite3, random, json, time, re
 
 animals = dict(mouse=1, frog=1, finch=1, fox=2, otter=2, lynx=3, crane=3, phoenix=5)
 shop = dict(compass=80, shield=150, crown=400)
-usage = "hunt • zoo • team [animal] • battle @player • cash • daily • work • shop • buy item • inventory • sell animal • give @player amount • pray [@player] • profile • leaderboard • help"
+usage = "hunt • zoo • team [animal] • battle @player • cash • cf • daily • work • shop • buy item • inventory • sell animal • give @player amount • pray [@player] • profile • leaderboard • help"
 
 def fresh():
     return dict(coins=0, bank=0, pets={}, items=[], team='', xp=0, rep=0, wins=0, timers={})
@@ -48,6 +48,11 @@ def play(p, players, cmd, args, target):
         result = f"{p['team']} {a} vs {other['team']} {b} · " + ('Victory!' if a>b else 'Draw' if a==b else 'Defeat') + ' · +5 XP'
     elif cmd == 'daily': result=earn(100)
     elif cmd == 'work': result=earn(20)
+    elif cmd == 'cf':
+        if args:
+            return "Use `owo cf` with no amount. Every flip is free."
+        side = random.choice(('Heads','Tails'))
+        return f"**{side}!** · {earn(1)}"
     elif cmd == 'cash': return f"Balance · {total(p)} Cowoncy"
     elif cmd == 'shop': return 'Compass 80 · double hunt XP\nShield 150 · +2 power\nCrown 400 · profile badge'
     elif cmd == 'buy':

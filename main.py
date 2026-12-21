@@ -34,16 +34,17 @@ DATABASE = os.path.join(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or ".", "trail.db
 BLUE = 0x82BDEA
 GROUPS = {
     "🏅 Rankings": "top my leaderboard",
-    "💰 Economy": "balance cash cowoncy deposit withdraw give daily work shop buy",
+    "💰 Economy": "balance cash cowoncy deposit withdraw give cf daily work shop buy",
     "🌱 Animals": "zoo hunt sell battle inv team inventory",
     "🎭 Social": "pray profile",
     "🔧 Utility": "help ping",
 }
-ALIASES = {"balance":"cash", "bal":"cash", "cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
+ALIASES = {"coinflip":"cf", "balance":"cash", "bal":"cash", "cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
 GUIDE = {
     "leaderboard": ("", "See the top 10 players by Cowoncy balance in this server."),
     "deposit": ("100", "Move Cowoncy from holding into your bank."),
     "withdraw": ("100", "Move banked Cowoncy back to holding for purchases."),
+    "cf": ("", "Flip a coin for free. Heads and tails both give you 1 Cowoncy."),
     "cash": ("", "Check your balance or use `owo cash @player` to check another player."),
     "give": ("@player 20", "Send Cowoncy to a player in this server."),
     "daily": ("", "Collect 100 Cowoncy every 24 hours."),
@@ -168,7 +169,7 @@ async def answer(guild,user,line,selected=None):
               "profile":"🎭 Profile", "leaderboard":"🏅 Cowoncy · Server top 10", "team":"🐾 Team"}
     if key in titles:
         return card(user, titles[key], text)
-    icon = {"hunt":"🐾", "battle":"⚔️", "pray":"✨"}.get(key,"💶")
+    icon = {"cf":"🪙", "hunt":"🐾", "battle":"⚔️", "pray":"✨"}.get(key,"💶")
     if text.startswith("Try again"):
         icon = "⏳"
     return {"content": f"{icon} | **{name}** · {text}"}
