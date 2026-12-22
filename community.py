@@ -67,7 +67,7 @@ def rank_card(user, xp):
 
 
 def install(bot, store, game_path, run, reserved):
-    reserved = reserved | {'ticket'}
+    reserved = reserved | {'ticket','ar','autoresponder','autoreply'}
     tree = bot.tree
     locks = {}
     cooldowns = {}
@@ -106,7 +106,7 @@ def install(bot, store, game_path, run, reserved):
             ('💬 Custom replies','`/custom` · `/run` · `owo name`'),
             ('🛡️ Moderation','`/ban` · `/kick` · `/timeout` · `/purge`'),
             ('🎉 Community','`/giveaway` · `/reaction-role`'),
-            ('⚙️ Server managers','`/setup` for greetings, logs, tickets and chat XP.\n`/reply` for custom commands and automatic replies.')]:
+            ('⚙️ Server managers','`/setup` for greetings, logs, tickets and chat XP.\n`owo ar` for automatic replies. `/reply` for custom commands.')]:
             e.add_field(name=title,value=body,inline=False)
         await i.response.send_message(embed=e, ephemeral=True)
 
@@ -342,12 +342,64 @@ def install(bot, store, game_path, run, reserved):
         xp = await asyncio.to_thread(run,i.guild_id,i.user.id,'rank-xp',game_path)
         await i.response.send_message(embed=rank_card(i.user,xp))
 
+    def manage_auto(message):
+        if not message.author.guild_permissions.manage_guild:
+            return "You need Manage Server to configure automatic replies."
+        parts = message.content.strip().split(maxsplit=3)
+        action = parts[2].casefold() if len(parts)>2 else ''
+        arg = parts[3].strip() if len(parts)>3 else ''
+        gid = message.guild.id
+        rules = store.get(gid, 'auto', {})
+        if action == 'list':
+            if not rules:
+                return "No automatic replies yet. Try `owo ar add hello | Hi {user}!`"
+            pages = (len(rules)+9)//10
+            if arg and (not re.fullmatch('[0-9]{1,6}',arg) or not 1<=int(arg)<=pages):
+                return f"Choose a page from 1 to {pages}."
+            page = int(arg or 1)
+            names = sorted(rules)[10*(page-1):10*page]
+            return f"**Automatic replies · {page}/{pages}**\n"+'\n'.join(
+                '• '+discord.utils.escape_markdown(name) for name in names)
+        if action in ('remove','delete','show'):
+            key = arg.casefold()
+            if key not in rules:
+                return "Trigger not found. Use `owo ar list`."
+            if action=='show':
+                return rules[key]
+            del rules[key]
+            store.put(gid,'auto',rules)
+            return "Automatic reply removed."
+        if action in ('add','edit','set'):
+            trigger, sep, response = arg.partition('|')
+            key = trigger.strip().casefold()
+            response = response.strip()
+            if not sep or not key or not response:
+                return "Try `owo ar add hello | Hi {user}!`"
+            if len(key)>80 or len(response)>1000 or '\n' in key:
+                return "Use one line up to 80 characters for the trigger and up to 1,000 for the reply."
+            if key.startswith('owo ') or key=='balance':
+                return "Choose a trigger outside the bot commands."
+            if action=='edit' and key not in rules:
+                return "Trigger not found. Use `owo ar add` first."
+            if action=='add' and key in rules:
+                return "That trigger exists. Use `owo ar edit trigger | new reply`."
+            rules[key] = response
+            store.put(gid,'auto',rules)
+            return "Automatic reply saved. Send the trigger by itself to test it."
+        return ("**Automatic replies** · Exact match, ignoring capitalization.\n"
+                "`owo ar add hello | Hi {user}! Welcome to {server}.`\n"
+                "`owo ar edit hello | Hey!` · `owo ar list`\n"
+                "`owo ar show hello` · `owo ar remove hello`")
+
     async def message_handler(message):
         g, user = message.guild, message.author
         if not g or user.bot or message.webhook_id or not message.content:
             return
         line = message.content.strip().casefold()
         words = line.split()
+        if len(words)>=2 and words[0]=='owo' and words[1] in ('ar','autoresponder','autoreply'):
+            await message.channel.send(manage_auto(message),allowed_mentions=NO_PINGS)
+            return True
         if words[:2] == ['owo','ticket']:
             await prefix_ticket(message,words[2:])
             return True

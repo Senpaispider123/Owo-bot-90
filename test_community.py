@@ -56,6 +56,26 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         await self.handler(self.msg)
         self.assertEqual(self.channel.send.await_count,2)
 
+    async def test_auto_prefix(self):
+        async def send(line):
+            self.msg.content=line
+            await self.handler(self.msg)
+            return self.channel.send.await_args.args[0]
+        self.user.guild_permissions=discord.Permissions.none()
+        self.assertIn('Manage Server',await send('owo ar add Hi | no'))
+        self.assertIsNone(self.db.get(1,'auto'))
+        self.user.guild_permissions.manage_guild=True
+        await send('OwO autoresponder add Good Day | Hey {user} in {server}!')
+        self.assertEqual(Store(self.path).get(1,'auto')['good day'],'Hey {user} in {server}!')
+        self.assertIsNone(self.db.get(2,'auto'))
+        self.assertIn('good day',await send('owo ar list'))
+        self.assertEqual(await send('GOOD day'),'Hey <@11> in Park!')
+        self.assertFalse(self.channel.send.await_args.kwargs['allowed_mentions'].everyone)
+        await send('owo ar edit good day | Hello!')
+        self.assertEqual(await send('owo ar show Good Day'),'Hello!')
+        await send('owo ar remove good day')
+        self.assertEqual(self.db.get(1,'auto'),{})
+
     async def test_chat_xp(self):
         await self.handler(self.msg)
         self.assertEqual(run(1,11,'rank-xp',self.game),0)
