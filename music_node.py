@@ -22,7 +22,14 @@ def request(path,body=None,timeout=9):
         'Authorization':_key,'Content-Type':'text/plain'}),timeout=timeout)
 
 
-def search(query, video=None, source='ytsearch'):
+def song_title(query):
+    words = ' '.join(catalogs.words(query))
+    if re.fullmatch(r'kya baat (?:haa|hai|ha|h)(?: (?:by )?bintu pabra)?',words):
+        return 'Kya Baat Hai by Bintu Pabra'
+    return query
+
+
+def search(query, video=None, source='ytsearch', probe=False):
     if not ready:
         return []
     term = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
@@ -33,6 +40,8 @@ def search(query, video=None, source='ytsearch'):
     matches=[]
     for row in rows:
         info = row['info']
+        if probe:
+            print('Pabra search candidate',repr(info['title'][:90]),repr(info['author'][:40]),flush=True)
         if info['isStream'] or not 0<info['length']<=600000:
             continue
         if video and info['identifier']!=video:
@@ -103,11 +112,11 @@ def run():
             except Exception:
                 time.sleep(1)
         if ready and attempt==0:
-            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-soundy-200'
+            marker=Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or "/tmp")/'.voice-kya-baat-1'
             if not marker.exists():
                 try:
-                    for query in ('Dollar by G Khan','lofi'):
-                        songs=search(query,source='scsearch')
+                    for query in (song_title('kya baat haa by bintu pabra'),'Bintu Pabra'):
+                        songs=search(query,source='scsearch',probe=True)
                         print('Music node SoundCloud',query,'results',len(songs),flush=True)
                         for label, encoded in songs:
                             try:

@@ -248,3 +248,13 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             audio=v.music_node.Frames('test')
             self.assertEqual(len(audio.read()),3840)
             audio.cleanup()
+
+    def test_title_spelling(self):
+        from unittest.mock import patch
+        for query in ('kya baat haa','kya baat haa by bintu pabra','Kya Baat Hai by Bintu Pabra'):
+            with patch.object(v.music_node,'ready',True), patch.object(v.music_node,'search',return_value=[('Kya Baat Hai','id')]) as lookup:
+                result=v.search_song('soundcloud: '+query,None)
+                self.assertEqual(result.data,'id')
+                self.assertEqual(lookup.call_args.args[0],'Kya Baat Hai by Bintu Pabra')
+        other='Kya Baat Hai by another artist'
+        self.assertEqual(v.music_node.song_title(other),other)

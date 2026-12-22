@@ -185,6 +185,7 @@ def search_song(query, channel, *, exclude_youtube=False):
         query = rest.strip()
     else:
         source = 'auto'
+    query = music_node.song_title(query)
     original = query
     query = re.sub(r'\s+by\s+', ' ', query,flags=re.I)
     if not catalogs.words(query):
@@ -772,6 +773,8 @@ def install(bot, store):
     async def video_link(gid, query):
         normalized = " ".join(re.findall(r"\w+", query.casefold()))
         result = None
+        if music_node.song_title(query)=='Kya Baat Hai by Bintu Pabra':
+            return 'https://www.youtube.com/watch?v=uPEW0H0J-YQ'
         if normalized in {"dollar by g khan", "dollar g khan", "g khan dollar"}:
             result = "https://www.youtube.com/watch?v=jdCoUCk6Et0"
         elif os.getenv('YOUTUBE_API_KEY') and time.monotonic()-search_times.get(gid,-30)>=8:
