@@ -8,7 +8,7 @@ RUN curl -fsSL --retry 3 https://github.com/lpaiu-cs/soundy-plugin/releases/down
 
 FROM ollama/ollama:0.13.5 AS chat
 ENV OLLAMA_MODELS=/models
-RUN (ollama serve >/tmp/server.log 2>&1 & sleep 4; ollama pull qwen3:0.6b) && mkdir -p /cpu && cp -a /usr/lib/ollama/*.so* /cpu/
+RUN (ollama serve >/tmp/server.log 2>&1 & sleep 4; ollama pull qwen2.5:0.5b) && mkdir -p /cpu && cp -a /usr/lib/ollama/*.so* /cpu/
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-headless libgomp1 ffmpeg espeak-ng libopus0 && rm -rf /var/lib/apt/lists/*

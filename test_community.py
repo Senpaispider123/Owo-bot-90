@@ -95,6 +95,34 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.handler(self.msg))
         self.assertEqual(self.channel.send.await_count,5)
 
+    async def test_ai_isolation(self):
+        import ai_chat
+        from unittest.mock import patch
+        with patch.object(ai_chat,'process',Obj(returncode=None)), patch.object(ai_chat,'history',{}), patch.object(ai_chat,'generate',new_callable=AsyncMock) as model:
+            model.return_value='Hello!'
+            self.msg.content='OwO chat My name is Sam'
+            await self.handler(self.msg)
+            self.assertEqual(model.call_args.args[0][0]['content'],'My name is Sam')
+            self.assertEqual(self.channel.send.await_args.args[0],'Hello!')
+            self.assertFalse(self.channel.send.await_args.kwargs['allowed_mentions'].everyone)
+            self.msg.content='owo chat who am I?'
+            await self.handler(self.msg)
+            self.assertEqual(len(model.call_args.args[0]),3)
+            self.user.id=20
+            await self.handler(self.msg)
+            self.assertEqual(len(model.call_args.args[0]),1)
+            self.msg.content='owo chat reset'
+            await self.handler(self.msg)
+            self.assertNotIn((1,7,20),ai_chat.history)
+            self.msg.content='owo cash'
+            self.assertFalse(await self.handler(self.msg))
+            model.assert_awaited()
+            self.assertEqual(model.await_count,3)
+            model.side_effect=TimeoutError()
+            self.msg.content='owo chat kaise ho'
+            await self.handler(self.msg)
+            self.assertIn('Tum kaise ho',self.channel.send.await_args.args[0])
+
     async def test_chat_xp(self):
         await self.handler(self.msg)
         self.assertEqual(run(1,11,'rank-xp',self.game),0)
