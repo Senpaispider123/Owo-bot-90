@@ -76,6 +76,25 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         await send('owo ar remove good day')
         self.assertEqual(self.db.get(1,'auto'),{})
 
+    async def test_chat(self):
+        self.bot._connection.user=Obj(id=200)
+        async def send(line):
+            self.msg.content=line
+            self.assertTrue(await self.handler(self.msg))
+            return self.channel.send.await_args.args[0]
+        self.assertIn('Tum kaise ho',await send('<@!200> kaise ho?'))
+        self.assertIn('Glad',await send('OwO chat mast'))
+        self.assertIn('owo play',await send('<@200>, Dollar'))
+        await send('owo chat hi')
+        self.user.id=12
+        self.assertNotIn('Glad',await send('owo chat good'))
+        self.msg.content='<@201> hello'
+        self.assertFalse(await self.handler(self.msg))
+        self.msg.content='<@200> hello'
+        self.user.bot=True
+        self.assertFalse(await self.handler(self.msg))
+        self.assertEqual(self.channel.send.await_count,5)
+
     async def test_chat_xp(self):
         await self.handler(self.msg)
         self.assertEqual(run(1,11,'rank-xp',self.game),0)

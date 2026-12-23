@@ -37,7 +37,7 @@ GROUPS = {
     "💰 Economy": "balance cash cowoncy deposit withdraw give cf daily work shop buy",
     "🌱 Animals": "zoo hunt sell battle inv team inventory",
     "🎭 Social": "pray profile",
-    "🔧 Utility": "help ping",
+    "🔧 Utility": "help ping chat",
 }
 ALIASES = {"coinflip":"cf", "balance":"cash", "bal":"cash", "cowoncy":"cash", "inv":"inventory", "top":"leaderboard", "my":"profile"}
 GUIDE = {
@@ -60,6 +60,7 @@ GUIDE = {
     "pray": ("@player", "Use `owo pray` for yourself or mention a player. Give +1 reputation once every 12 hours."),
     "profile": ("", "Check level, XP, wins, reputation and species collected."),
     "help": ("hunt", "Look up a command or use `owo help` for the full list."),
+    "chat": ("hello", "Chat with OwO in English or Hinglish. Mention me or try `owo chat joke`."),
     "ping": ("", "Check the bot’s Discord connection latency."),
 }
 
@@ -144,6 +145,8 @@ async def answer(guild,user,line,selected=None):
         return help_card(user, " ".join(parts[1:]))
     if key not in GUIDE:
         return help_card(user, head)
+    if key == "chat":
+        return {"content": community.chat_reply(" ".join(parts[1:]))[0]}
     if key == "ping":
         latency = bot.latency
         return {"content": f"🏓 | **Pong!** {latency*1000:.0f} ms" if math.isfinite(latency) else "🏓 | Connecting…"}

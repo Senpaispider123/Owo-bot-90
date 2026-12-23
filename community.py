@@ -66,11 +66,50 @@ def rank_card(user, xp):
     return card
 
 
+def chat_reply(text, previous=None):
+    """Return a reply and an optional follow-up topic. Never store message text."""
+    q = ' '.join(re.findall(r'\w+',text.casefold()))
+    if not q or q in ('help','commands','what can you do'):
+        return "💬 Say `owo chat hello`, ask for a joke, or mention me and say `kaise ho`.", None
+    if q in ('bye','goodbye','good night','gn','alvida'):
+        return "See you later! 🌙", None
+    if q in ('thanks','thank you','ty','shukriya'):
+        return "You're welcome! 😊", None
+    if re.search(r'\b(joke|jokes|jokes suna|chutkula)\b',q) or (previous=='joke' and q in ('another','one more','again','aur')):
+        return random.choice((
+            "Why did the computer get cold? It left its Windows open. 🥶",
+            "Why was the math book upset? It had too many problems.",
+            "What do you call a sleeping dinosaur? A dino-snore. 🦖",
+            "Why did the keyboard take a break? It needed some space."
+        )), 'joke'
+    if q in ('kaise ho','kaisa hai','kaise ho bhai','kya haal hai','kya haal h','kya hal hai'):
+        return "Sab badhiya! 😄 Tum kaise ho?", 'mood'
+    if q in ('how are you','how are u','how r u','how are you doing','whats up','what s up'):
+        return "Ready to chat! How's your day going?", 'mood'
+    if q in ('hi','hey','hello','hii','heya','yo','hello owo','hi owo','good morning','gm','namaste','hey owo','hello bhai'):
+        return random.choice(("Hey! 👋 How's your day going?", "Hi there! 😊 How are you?")), 'mood'
+    if q in ('who are you','what is your name','your name','tum kon ho','tum kaun ho'):
+        return "I'm OwO, this server's bot. I can play music, tell jokes and help with commands.", None
+    if q in ('music','song','songs','play music','how to play music','gaana','gana'):
+        return "🎵 Join a voice channel and try `owo play Dollar by G Khan`. Which song do you like?", 'music'
+    if q in ('bored','i am bored','im bored','i m bored','bore ho raha hu'):
+        return "Want a joke or some music? Say `owo chat joke` or `owo chat music`.", None
+    if previous=='mood':
+        if q in ('good','great','fine','awesome','nice','im good','i m fine','i am fine','i m good','i am good','mast','badhiya','theek hu'):
+            return "Glad to hear it! 😊 What's your favorite song right now?", 'music'
+        if q in ('bad','sad','not good','not great','rough','not fine'):
+            return "Sorry it's been a rough day. Would a joke or some music help?", None
+    if previous=='music':
+        return "You can try it in voice with `owo play` followed by the song name and artist.", None
+    return "I don't know that one yet. Try asking me for a joke, music, or `owo help` for commands.", None
+
+
 def install(bot, store, game_path, run, reserved):
-    reserved = reserved | {'ticket','ar','autoresponder','autoreply'}
+    reserved = reserved | {'chat','ticket','ar','autoresponder','autoreply'}
     tree = bot.tree
     locks = {}
     cooldowns = {}
+    chats = {}
 
     async def log(guild, text):
         ch = guild.get_channel(store.get(guild.id,'logs',0))
@@ -397,6 +436,20 @@ def install(bot, store, game_path, run, reserved):
             return
         line = message.content.strip().casefold()
         words = line.split()
+        bot_user = bot.user
+        mention = re.match(rf'^<@!?{bot_user.id}>[,:]?\s*', line) if bot_user else None
+        if words[:2]==['owo','chat'] or mention:
+            prompt = line[mention.end():] if mention else ' '.join(words[2:])
+            key = (g.id,message.channel.id,user.id)
+            now = time.monotonic()
+            expires,topic = chats.pop(key,(0,None))
+            response,followup = chat_reply(prompt,topic if expires>now else None)
+            if followup:
+                if len(chats)>=1000:
+                    chats.pop(next(iter(chats)))
+                chats[key]=(now+180,followup)
+            await message.channel.send(response,allowed_mentions=NO_PINGS)
+            return True
         if len(words)>=2 and words[0]=='owo' and words[1] in ('ar','autoresponder','autoreply'):
             await message.channel.send(manage_auto(message),allowed_mentions=NO_PINGS)
             return True
