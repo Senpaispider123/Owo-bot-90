@@ -1,5 +1,6 @@
 """Server tools for the OwO client. All stored keys are scoped to one guild."""
 import asyncio
+import ai_chat
 import json
 import random
 import re
@@ -110,6 +111,13 @@ def install(bot, store, game_path, run, reserved):
     locks = {}
     cooldowns = {}
     chats = {}
+    ai_task = None
+
+    @bot.listen()
+    async def on_ready():
+        nonlocal ai_task
+        if ai_task is None:
+            ai_task = asyncio.create_task(ai_chat.start())
 
     async def log(guild, text):
         ch = guild.get_channel(store.get(guild.id,'logs',0))
@@ -439,7 +447,8 @@ def install(bot, store, game_path, run, reserved):
         bot_user = bot.user
         mention = re.match(rf'^<@!?{bot_user.id}>[,:]?\s*', line) if bot_user else None
         if words[:2]==['owo','chat'] or mention:
-            prompt = line[mention.end():] if mention else ' '.join(words[2:])
+            raw = message.content.strip()
+            prompt = raw[mention.end():] if mention else (raw.split(None,2)+['',''])[2]
             key = (g.id,message.channel.id,user.id)
             now = time.monotonic()
             expires,topic = chats.pop(key,(0,None))
@@ -448,7 +457,8 @@ def install(bot, store, game_path, run, reserved):
                 if len(chats)>=1000:
                     chats.pop(next(iter(chats)))
                 chats[key]=(now+180,followup)
-            await message.channel.send(response,allowed_mentions=NO_PINGS)
+            response = await ai_chat.reply(key,prompt,response)
+            await message.channel.send(response,allowed_mentions=NO_PINGS,suppress_embeds=True)
             return True
         if len(words)>=2 and words[0]=='owo' and words[1] in ('ar','autoresponder','autoreply'):
             await message.channel.send(manage_auto(message),allowed_mentions=NO_PINGS)
